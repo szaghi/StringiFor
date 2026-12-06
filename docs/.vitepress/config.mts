@@ -65,10 +65,6 @@ export default withMermaid({
     ['meta', { name: 'theme-color', content: '#f4efe8', media: '(prefers-color-scheme: light)' }],
     ['meta', { name: 'theme-color', content: '#100e15', media: '(prefers-color-scheme: dark)' }],
     // the fonts of the identity: Inter ships with VitePress, Shippori Mincho is only the hero name
-    ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],
-    ['link', { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' }],
-    ['link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@800&text=StringiFor&display=swap' }],
-    ['link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap' }],
   ],
   // the Open Graph card: the preview social sites and chats show for a link to these pages; the image,
   // docs/public/og.png, is made by scripts/og_card.py (and is also the GitHub social preview)
