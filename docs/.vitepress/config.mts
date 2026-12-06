@@ -64,7 +64,6 @@ export default withMermaid({
     ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/StringiFor/favicon/favicon-180.png' }],
     ['meta', { name: 'theme-color', content: '#f4efe8', media: '(prefers-color-scheme: light)' }],
     ['meta', { name: 'theme-color', content: '#100e15', media: '(prefers-color-scheme: dark)' }],
-    // the fonts of the identity: Inter ships with VitePress, Shippori Mincho is only the hero name
   ],
   // the Open Graph card: the preview social sites and chats show for a link to these pages; the image,
   // docs/public/og.png, is made by scripts/og_card.py (and is also the GitHub social preview)
