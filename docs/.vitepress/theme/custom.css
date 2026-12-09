@@ -72,3 +72,15 @@
 .sf-casts img {
   max-width: 100%;
 }
+/* the gallery's sessions carry a caption under each */
+.sf-casts figure {
+  margin: 0;
+  max-width: 100%;
+  text-align: center;
+}
+.sf-casts figcaption {
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--vp-c-text-2);
+  text-align: center;
+}
