@@ -12,7 +12,8 @@ toolchain     = linux-gnu
 docs_examples = docs/examples
 doctests_sync = src/tests
 fpm           = true
-matrix        = linux-gnu linux-oneapi macos-gnu
+# linux-lfortran: LFortran, mode tests-lfortran (the LFortran CI of the ecosystem, ~/fortran/lfortran-ci.md)
+matrix        = linux-gnu linux-oneapi macos-gnu linux-lfortran
 
 # the one-line installer, scripts/install.sh (FoBiS#217): StringiFor's static library modes for the fobis build, where
 # the make build leaves the library and the modules
@@ -33,6 +34,7 @@ modes = tests-gnu tests-gnu-debug
         tests-intel tests-intel-debug
         stringifor-static-gnu stringifor-shared-gnu
         stringifor-static-intel stringifor-shared-intel
+        tests-lfortran
 
 [common-variables]
 $CSHARED_GNU = -c -fPIC -frealloc-lhs -std=f2008 -fall-intrinsics
@@ -44,6 +46,11 @@ $DEBUG_GNU   = -Og -g3 -Warray-bounds -Wcharacter-truncation -Wline-truncation -
 $DEBUG_INT   = -O0 -check arg_temp_created -check format -check assume -check format -check output_conversion -check pointers -check stack -check uninit -debug all -warn all -extend-source 132 -traceback
 $OPTIMIZE    = -O2
 $EXDIRS      = BeFoR64/src/tests/ BeFoR64/src/third_party/ PENF/src/tests/
+# the LFortran mode also leaves out the dependencies' tests, documentation examples and scripts
+$EXDIRS_LF   = $EXDIRS FACE/src/tests/ FACE/docs/ FACE/scripts/ PENF/docs/ PENF/scripts/ BeFoR64/docs/ BeFoR64/scripts/
+# LFortran does not preprocess .F90 by itself: --cpp is mandatory; it reallocates an allocatable array on assignment
+# only with --realloc-lhs-arrays (as -frealloc-lhs and -assume realloc_lhs above)
+$CSTATIC_LF  = -c --cpp --realloc-lhs-arrays
 
 # main modes
 [tests-gnu]
@@ -121,6 +128,23 @@ exclude_dirs    = $EXDIRS
 src             = src/
 cflags          = $CSHARED_GNU $OPTIMIZE
 lflags          = $LSHARED $OPTIMIZE
+cflags_heritage = True
+colors          = True
+quiet           = False
+log             = True
+jobs            = 10
+
+# LFortran (alpha, tested by the Matrix workflow)
+[tests-lfortran]
+template  = template-static-lfortran
+build_dir = exe
+
+[template-static-lfortran]
+compiler        = lfortran
+exclude_dirs    = $EXDIRS_LF
+src             = src/
+cflags          = $CSTATIC_LF $OPTIMIZE
+lflags          = $OPTIMIZE
 cflags_heritage = True
 colors          = True
 quiet           = False

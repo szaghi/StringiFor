@@ -1,0 +1,10 @@
+# The StringiFor tests that fail with LFortran, read by scripts/ci/evaluate.sh: `name  category  note`.
+# A test that fails and is not listed is a regression; a listed one that passes is fixed: remove it.
+#
+# With LFortran's main at 0.69.0-1421-g4c7b34fa2 (ghcr.io/szaghi/fortran-toolchains:lfortran-0.69, the full image) and
+# -DPENF_R16P (matrix.sh's probe finds REAL(16)), each of the 194 tests compiled on its own against the library: 192
+# pass. Since fobis does not link when a compilation fails, CI reports the build failure (doctest-95) and runs no test
+# until lfortran/lfortran#18576 is fixed; then this list says what is left. When it is empty, make LFortran blocking:
+# drop it from NONBLOCKING_FAMILIES in scripts/ci/matrix.sh.
+stringifor_string_t-doctest-95   inquire-exist-element  lfortran#18576: INQUIRE(EXIST=test_passed(1)) fails LLVM verification
+stringifor_string_t-doctest-168  dtio-unformatted       lfortran#18631 (sequential READ(unformatted) of a length then the allocatable component); the second item of one stream statement is not read either

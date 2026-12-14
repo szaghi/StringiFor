@@ -34,6 +34,11 @@ else
     done
   fi
   rm -rf "$probe"
+  # the families in NONBLOCKING_FAMILIES are evaluated, not enforced, by scripts/ci/evaluate.sh with these same build
+  # arguments: judged against scripts/ci/<family>-known-failures.txt, always exit 0. LFortran is one until that list
+  # is empty (its header names the LFortran bugs in the way).
+  NONBLOCKING_FAMILIES="lfortran"
+  case " $NONBLOCKING_FAMILIES " in *" $TOOLCHAIN_FAMILY "*) exec bash scripts/ci/evaluate.sh "${args[@]}" ;; esac
   fobis build "${args[@]}"
 fi
 bash scripts/run_tests.sh
