@@ -4,6 +4,53 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.13.0] — 2027-01-01
+### Added
+- **regex**: Test, a yes/no search without captures
+
+- **regex**: Error category of compile
+
+- **regex**: Dialect argument and a Node.js oracle
+
+- **regex**: ECMAScript anchors, dot and white space
+
+- **regex**: ECMAScript escapes, classes and named groups
+
+- **regex**: ECMAScript captures in repetitions
+
+- **regex**: Unicode general categories
+
+- **regex**: Unicode case folding with the flag i
+
+- **regex**: Unicode scripts and binary properties
+
+- **regex**: Lookahead in linear time
+
+
+### Documentation
+- **og**: Add the Open Graph card and meta tags of the documentation site
+
+- **fonts**: The family's fonts, IBM Plex Sans and IBM Plex Mono, self-hosted
+
+- **og**: The Open Graph card in the family's fonts
+
+- **brand**: The family's fonts in the brand tokens and texts
+
+- **landing**: The family's common landing elements
+
+- **cookbook**: JSON Schema patterns
+
+- **comparison**: Regular expressions against PCRE2
+
+
+### Fixed
+- **regex**: Texts of the groups of finditer with nvfortran
+
+
+### Performance
+- **regex**: Search the ranges of a class by bisection
+
+
 ## [1.12.2] — 2026-11-27
 ### Added
 - **install**: The one-line installer
