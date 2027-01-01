@@ -97,7 +97,39 @@ Beyond solving the same issues as `aniso_varying_string`, StringiFor adds:
 - **Encoding** — Base64 `encode`/`decode` via BeFoR64
 - **Color output** — ANSI terminal colorization via FACE
 - **Wildcards** — `match` of `*`, `?`, `[...]` patterns on strings in memory; `glob` to list the matching files (Unix)
+- **Regular expressions** — `regex`, written in Fortran, with the syntax and the results of Python's `re` or of
+  ECMAScript (see [below](#regular-expressions-stringifor-or-pcre2))
 - **Namespace safety** — all functionality is accessible through the single `string` type; no global namespace pollution unless the overloaded intrinsic interfaces are explicitly imported
+
+## Regular Expressions: StringiFor or PCRE2
+
+A Fortran program can also call [PCRE2](https://www.pcre.org/), the C library of Perl-compatible expressions. It knows
+more syntax and is usually faster; `regex` needs no C library and cannot be made to hang by a pattern.
+
+| | StringiFor `regex` | PCRE2 |
+|---|---|---|
+| Language, dependency | Fortran, none | C, a library to install and an interface to write |
+| Time of a search | linear in the subject, whatever the pattern | exponential for some patterns, then an error at the match limit |
+| Syntax and results | Python's `re` with `re.ASCII`, or ECMAScript with the flag `u` | Perl's |
+| Lookahead | in the ECMAScript dialect, in linear time | yes |
+| Lookbehind, backreferences, recursion | no | yes |
+| Unicode properties `\p{...}` | in the ECMAScript dialect: categories, scripts, the main binary properties | yes, more of them |
+| Largest count in `{m,n}` | 1000 | 65535 |
+
+Times in microseconds of the two in the same program, a JSON Schema validator, which needs only a yes or no (gfortran 16.2
+`-O2`, PCRE2 without its just-in-time compiler, best of 5 runs):
+
+| | StringiFor | PCRE2 |
+|---|---|---|
+| compile a short pattern | 0.27 to 0.52 | 0.20 to 0.58 |
+| compile `^([a-z]+):([0-9]+)$` | 1.10 | 0.57 |
+| compile `^\p{L}+$`, a set of hundreds of ranges | 11.5 | 0.27 |
+| search a short string | 0.05 to 0.18 | 0.10 to 0.13 |
+| search `^[A-Za-z_][A-Za-z0-9_-]*$` in 17 bytes | 0.45 | 0.12 |
+| search `foo`, at the end of 12 kB | 97 | 2.3 |
+
+So: PCRE2 for long texts and trusted patterns, or for its syntax; `regex` for patterns that come from somebody else, for
+validation, and when one dependency less matters.
 
 ## References
 
