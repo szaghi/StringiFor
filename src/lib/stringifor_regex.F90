@@ -1063,20 +1063,27 @@ contains
   endfunction fold
 
   pure function in_class(self, k, code) result(inside)
-  !< Return true if the code belongs to the class k.
+  !< Return true if the code belongs to the class k (bisection).
   type(regex),  intent(in) :: self   !< The regex.
   integer,      intent(in) :: k      !< Class.
   integer(I4P), intent(in) :: code   !< Code of a unit.
   logical                  :: inside !< True if inside.
-  integer                  :: r      !< Range counter.
+  integer                  :: low    !< First candidate range.
+  integer                  :: high   !< Last candidate range.
+  integer                  :: middle !< Range tested.
 
-  inside = .false.
-  do r = self%class_first(k), self%class_last(k)
-    if (code >= self%ranges(1, r) .and. code <= self%ranges(2, r)) then
-      inside = .true.
-      exit
+  low = self%class_first(k)
+  high = self%class_last(k)
+  do while (low < high) ! the last range that starts at the code or before it: the ranges are sorted and disjoint
+    middle = (low + high + 1) / 2
+    if (self%ranges(1, middle) <= code) then
+      low = middle
+    else
+      high = middle - 1
     endif
   enddo
+  inside = .false.
+  if (low == high) inside = code >= self%ranges(1, low) .and. code <= self%ranges(2, low)
   if (self%class_negated(k)) inside = .not.inside
   endfunction in_class
 
@@ -2237,24 +2244,24 @@ contains
   endsubroutine add_complement
 
   pure subroutine close_class(p, k)
-  !< Finish the class k: with flag i, add the other case of the ASCII letters it holds.
+  !< Finish the class k: with flag i, add the other case of the ASCII letters it holds; then sort and merge its ranges.
   type(parser), intent(inout) :: p !< Parser.
   integer,      intent(in)    :: k !< The class.
   integer                     :: r !< Counter.
-  integer                     :: last !< Last range before the additions.
   integer(I4P)                :: lo !< First code of an overlap.
   integer(I4P)                :: hi !< Last code of an overlap.
 
-  if (.not.p%nocase) return
-  last = p%class_last(k)
-  do r = p%class_first(k), last
-    lo = max(p%ranges(1, r), 65_I4P)
-    hi = min(p%ranges(2, r), 90_I4P)
-    if (lo <= hi) call add_range(p, lo + 32, hi + 32)
-    lo = max(p%ranges(1, r), 97_I4P)
-    hi = min(p%ranges(2, r), 122_I4P)
-    if (lo <= hi) call add_range(p, lo - 32, hi - 32)
-  enddo
+  if (p%nocase) then
+    do r = p%class_first(k), p%class_last(k)
+      lo = max(p%ranges(1, r), 65_I4P)
+      hi = min(p%ranges(2, r), 90_I4P)
+      if (lo <= hi) call add_range(p, lo + 32, hi + 32)
+      lo = max(p%ranges(1, r), 97_I4P)
+      hi = min(p%ranges(2, r), 122_I4P)
+      if (lo <= hi) call add_range(p, lo - 32, hi - 32)
+    enddo
+  endif
+  call normalize_ranges(p, k)
   endsubroutine close_class
 
   pure subroutine parse_class(p, node)
@@ -2308,7 +2315,6 @@ contains
     call add_range(p, lo, hi)
   enddo
   p%ip = p%ip + 1 ! the ']'
-  call sort_ranges(p, k)
   call close_class(p, k)
   call new_node(p, node, N_CLASS, k)
   endsubroutine parse_class
@@ -2351,25 +2357,64 @@ contains
   endselect
   endsubroutine class_item
 
-  pure subroutine sort_ranges(p, k)
-  !< Sort the ranges of the class k by their first code (insertion sort: classes are small).
-  type(parser), intent(inout) :: p   !< Parser.
-  integer,      intent(in)    :: k   !< The class.
-  integer(I4P)                :: r(2) !< A range.
-  integer                     :: i   !< Counter.
-  integer                     :: j   !< Counter.
+  pure subroutine normalize_ranges(p, k)
+  !< Sort the ranges of the last class, k, and merge the overlapping and the adjacent ones, as [[in_class]] needs: a
+  !< bottom-up merge sort, O(n log n), skipped if they are already sorted.
+  type(parser), intent(inout) :: p         !< Parser.
+  integer,      intent(in)    :: k         !< The class, the last one.
+  integer(I4P), allocatable   :: from(:,:) !< Ranges being merged.
+  integer(I4P), allocatable   :: to(:,:)   !< Ranges merged.
+  integer                     :: n         !< Number of ranges.
+  integer                     :: width     !< Length of the sorted runs.
+  integer                     :: left      !< First range of a pair of runs.
+  integer                     :: middle    !< First range of the second run.
+  integer                     :: right     !< First range after the second run.
+  integer                     :: i         !< Counter in the first run.
+  integer                     :: j         !< Counter in the second run.
+  integer                     :: o         !< Counter of the ranges written.
+  logical                     :: take_left !< The next range comes from the first run.
 
-  do i = p%class_first(k) + 1, p%class_last(k)
-    r = p%ranges(:, i)
-    j = i - 1
-    do while (j >= p%class_first(k))
-      if (p%ranges(1, j) <= r(1)) exit
-      p%ranges(:, j+1) = p%ranges(:, j)
-      j = j - 1
+  n = p%class_last(k) - p%class_first(k) + 1
+  if (n < 2) return
+  from = p%ranges(:, p%class_first(k):p%class_last(k))
+  if (any(from(1, 2:n) < from(1, 1:n-1))) then
+    allocate(to(2, n))
+    width = 1
+    do while (width < n)
+      do left = 1, n, 2 * width
+        middle = min(left + width, n + 1)
+        right = min(left + 2 * width, n + 1)
+        i = left
+        j = middle
+        do o = left, right - 1
+          take_left = i < middle
+          if (take_left .and. j < right) take_left = from(1, i) <= from(1, j)
+          if (take_left) then
+            to(:, o) = from(:, i)
+            i = i + 1
+          else
+            to(:, o) = from(:, j)
+            j = j + 1
+          endif
+        enddo
+      enddo
+      from = to
+      width = 2 * width
     enddo
-    p%ranges(:, j+1) = r
+  endif
+  o = 1
+  do i = 2, n
+    if (from(1, i) <= from(2, o) + 1) then
+      from(2, o) = max(from(2, o), from(2, i))
+    else
+      o = o + 1
+      from(:, o) = from(:, i)
+    endif
   enddo
-  endsubroutine sort_ranges
+  p%ranges(:, p%class_first(k):p%class_first(k)+o-1) = from(:, 1:o)
+  p%class_last(k) = p%class_first(k) + o - 1
+  p%nranges = p%class_last(k)
+  endsubroutine normalize_ranges
 
   ! compiler
   pure subroutine emit(p, op, a1, a2, a3)

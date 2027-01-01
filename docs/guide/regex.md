@@ -142,3 +142,6 @@ On the supported syntax the results are those of Python's `re` with `re.ASCII`, 
 The time is linear in the subject: `scripts/utf8/src/regex_scaling.f90` searches patterns that are exponential for a
 backtracking engine, as `(a*)*b` and `(a|aa)*c`, in up to 10⁵ bytes they do not match, and the time per byte stays
 constant (40 to 110 ns per byte on a desktop CPU). A backtracking engine does not finish them.
+
+The ranges of a set are sorted, merged and searched by bisection, so a set of 600 ranges costs at most twice as much per
+byte as a set of 6 (the same program checks it).

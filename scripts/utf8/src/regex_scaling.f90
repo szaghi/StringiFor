@@ -3,10 +3,11 @@
 !< Times patterns that take exponential time in a backtracking engine, on subjects of n = 10**3 .. 10**5 bytes that
 !< they do not match, and prints the time per byte. The Pike VM is linear in the subject: the time per byte stays about
 !< constant. Exits with status 1 if, for some pattern, the largest time per byte is more than 4 times the smallest, or
-!< if one search of 10**5 bytes takes more than 2 seconds.
+!< if one search of 10**5 bytes takes more than 2 seconds. Then compares a class of 600 disjoint ranges with one of 6
+!< (issue #56, step 1.1): the ranges are searched by bisection, so it may cost at most 2 times as much per byte.
 program regex_scaling
 use, intrinsic :: iso_fortran_env, only : int64, output_unit, real64
-use stringifor, only : regex, regex_match
+use stringifor, only : from_codepoints, regex, regex_match, string
 implicit none
 character(len=1),  parameter :: BS = achar(92) !< Backslash (nvfortran reads backslash escapes in literals).
 character(len=12), parameter :: PATTERNS(5) = [character(len=12) :: '(a*)*b', '(a|aa)*c', '(a+a+)+b', '(a|a)*b', &
@@ -17,6 +18,8 @@ real(real64)                 :: seconds     !< Time of one search.
 integer                      :: k           !< Pattern counter.
 integer                      :: s           !< Size counter.
 integer                      :: status      !< Exit status.
+real(real64)                 :: few         !< Time per byte (ns) of a class of 6 ranges.
+real(real64)                 :: many        !< Time per byte (ns) of a class of 600 ranges.
 
 status = 0
 write(output_unit, '(a)') 'pattern,bytes,ns_per_byte'
@@ -31,9 +34,32 @@ do k = 1, size(PATTERNS)
     status = 1
   endif
 enddo
+few = best_time(ranges_class(6), SIZES(3)) / SIZES(3) * 1.e9_real64
+many = best_time(ranges_class(600), SIZES(3)) / SIZES(3) * 1.e9_real64
+write(output_unit, '(a,",",i0,",",f10.3)') 'class of 6 ranges', SIZES(3), few
+write(output_unit, '(a,",",i0,",",f10.3)') 'class of 600 ranges', SIZES(3), many
+if (many > 2 * few) then
+  write(output_unit, '(a)') 'regex_scaling: the time to test a class grows too fast with its ranges'
+  status = 1
+endif
 if (status /= 0) error stop 1
 
 contains
+  function ranges_class(n) result(pattern)
+  !< Return the pattern `[...]+b`, a class of n disjoint ranges: the letter a, then every other ideograph from U+4E00.
+  integer, intent(in)           :: n       !< Ranges.
+  character(len=:), allocatable :: pattern !< Pattern.
+  integer                       :: i       !< Counter.
+  type(string)                  :: unit    !< A character.
+
+  pattern = '[a'
+  do i = 1, n - 1
+    unit = from_codepoints([19968 + 2 * i])
+    pattern = pattern//unit%chars()
+  enddo
+  pattern = pattern//']+b'
+  endfunction ranges_class
+
   function best_time(pattern, n) result(best)
   !< Best of 3 times of searching the pattern in n bytes 'a...a!', which it does not match (s).
   character(len=*), intent(in) :: pattern !< Pattern.
