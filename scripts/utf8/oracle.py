@@ -2114,7 +2114,7 @@ ECMA_STRICT = [
     b"(a)\\1",
     b"\\1",
 ]
-ECMA_ONLY_NODE = (b"\\1", b"\\k")  # backreferences: not supported
+ECMA_ONLY_NODE = (b"\\1", b"\\k", b"(?<=", b"(?<!")  # backreferences and lookbehind: not supported
 ECMA_QUANTIFIERS = [b"*", b"+", b"?", b"{2}", b"{1,}", b"{0,1}", b"{1,3}", b"{0}"]
 ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
     b"\n",
@@ -2125,6 +2125,7 @@ ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
 ECMA_FLAGS = [b"m", b"s", b"i"]
 ECMA_MALFORMED = [b"(", b")", b"[", b"\\", b"{", b"}", b"]", b"*", b"a{2,1}", b"\\q"]
 ECMA_CALLS = 20000  # random calls
+ECMA_LOOKAHEAD_CALLS = 10000  # random calls of patterns with lookaheads
 ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
 ECMA_SCHEMA_AGREE = 69  # of the 69 cases of the JSON Schema test suite
 ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
@@ -2140,6 +2141,34 @@ ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"a$", b"m", "a\u2028b".encode()),
     (b"\\B", b"", b""),
     (b"\\p{L}", b"", "\U00010940".encode()),  # assigned by Unicode 17
+    (b"a(?=b)", b"", b"acab"),
+    (b"a(?!b)", b"", b"abac"),
+    (b"(?=(a+))a*b\\d", b"", b"aaab1"),
+    (b"(?=(a+?))", b"", b"baaa"),
+    (b"(?!(a))b", b"", b"ab"),
+    (b"(?=(a)(?=(b)(?=(c))))abc", b"", b"xabc"),
+    (b"(?=(a)(?!(c)))ab", b"", b"ab"),
+    (b"(?!(?!(a)))a", b"", b"ba"),
+    (b"(?:(?=(a))a|b)*", b"", b"aab"),
+    (b"(?:(?=(a))a|b(?=(c)))*", b"", b"abac"),
+    (b"(?:(?=(a|b))(?:a|b)){2}", b"", b"abab"),
+    (b"(?:(?=a))*b", b"", b"ab"),
+    (b"(?:(?=(a))){0,3}", b"", b"a"),
+    (b"(?:(?=(a))){2,3}", b"", b"a"),
+    (b"^(?=.*\\d)(?=.*[a-z]).{4,}$", b"", b"abc1"),
+    (b"^(?=.*\\d)(?=.*[a-z]).{4,}$", b"", b"abcd"),
+    (b"(?=$)", b"m", b"a\nb"),
+    (b"(?=^b)", b"m", b"a\nb"),
+    (b"(?=\\b(\\w+)\\b)", b"", b"- ab"),
+    (b"(?=\\u{1F600}(.))", b"", "a\u00e9\U0001f600\u00e9".encode()),
+    (b"(?=(.)\\uDCFF)", b"", b"\xe2\x82\xff\xff"),
+    (b"(?=ab)(?=(a))(?!ac)a", b"", b"acab"),
+    (b"(?=)", b"", b""),
+    (b"(?!)", b"", b"a"),
+    (b"(?=a)*", b"", b"a"),
+    (b"(?!a)?", b"", b"a"),
+    (b"(?<=a)b", b"", b"ab"),
+    (b"(?<!a)b", b"", b"bb"),
     *(
         (pattern, b"i", subject.encode())
         for pattern in (b"[^\\p{Lu}]", b"\\P{Lu}", b"[^\\P{Lu}]", b"\\w", b"\\W", b"[^\\W]", b"\\bx", b"x\\b")
@@ -2179,14 +2208,17 @@ def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
     for _ in range(rng.randint(1, 4)):
         group = rng.random() < 0.3 and depth < 3
         if group:
-            opener = rng.choice([b"(", b"(?:", b"(?<g%d>" % rng.randrange(1000)])
+            opener = rng.choice([b"(", b"(?:", b"(?<g%d>" % rng.randrange(1000), b"(?=", b"(?!"])
             item = opener + ecma_pattern(rng, depth + 1)
             if rng.random() < 0.2:
                 item += b"|"  # an empty alternative
             item += b")"
         else:
             item = rng.choice(ECMA_ATOMS)
-        if rng.random() < (0.6 if group else 0.35):
+        quantified = 0.35
+        if group:  # a lookahead cannot be repeated: a few are, to check the error
+            quantified = 0.02 if opener in (b"(?=", b"(?!") else 0.6
+        if rng.random() < quantified:
             item += rng.choice(ECMA_QUANTIFIERS)
             if rng.random() < 0.3:
                 item += b"?"
@@ -2196,6 +2228,29 @@ def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
         pattern += b"|" + ecma_pattern(rng, depth + 1)
     if depth == 0 and rng.random() < 0.05:
         pattern = rng.choice(ECMA_MALFORMED) + pattern
+    return pattern
+
+
+def ecma_lookahead_pattern(rng: random.Random, depth: int = 0) -> bytes:
+    """A random pattern on a, b and c with many groups in lookaheads, nested and in repetitions, that often matches."""
+    items = []
+    for _ in range(rng.randint(1, 3)):
+        draw = rng.random() if depth < 4 else 1.0
+        if draw < 0.35:
+            opener = rng.choice([b"(?=", b"(?=", b"(?=", b"(?!"])
+            items.append(opener + ecma_lookahead_pattern(rng, depth + 1) + b")")
+            continue
+        if draw < 0.65:
+            opener = rng.choice([b"(", b"(", b"(?:"])
+            item = opener + ecma_lookahead_pattern(rng, depth + 1) + b")"
+        else:
+            item = rng.choice([b"a", b"b", b"c", b".", b"[ab]", b"[^a]", b"\\b", b"$"])
+        if item not in (b"\\b", b"$") and rng.random() < 0.45:
+            item += rng.choice(ECMA_QUANTIFIERS) + rng.choice([b"", b"", b"?"])
+        items.append(item)
+    pattern = b"".join(items)
+    if rng.random() < 0.25:
+        pattern += b"|" + ecma_lookahead_pattern(rng, depth + 1)
     return pattern
 
 
@@ -2245,6 +2300,13 @@ def ecma_extra(seed: int = SEED) -> list[tuple[str, tuple[Arg, ...]]]:
         flags = b"".join(f for f in ECMA_FLAGS if rng.random() < 0.25)
         start = 1 if rng.random() < 0.8 else rng.choice(char_offsets(subject))
         calls.append((rng.choice(hows), (ecma_pattern(rng), flags, subject, start)))
+    units = [b"a", b"a", b"b", b"b", b"c", "\u00e9".encode(), b"\xff"]
+    for _ in range(ECMA_LOOKAHEAD_CALLS):
+        subject = b"".join(rng.choice(units) for _ in range(rng.randint(0, 9)))
+        start = 1 if rng.random() < 0.8 else rng.choice(char_offsets(subject))
+        calls.append(
+            (rng.choice(hows), (ecma_lookahead_pattern(rng), b"", subject, start))
+        )
     calls.extend(
         ("ecma_schema", (pattern, b"", subject, 1))
         for pattern, subject, _ in ecma_schema_cases()

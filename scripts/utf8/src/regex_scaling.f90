@@ -5,6 +5,7 @@
 !< constant. Exits with status 1 if, for some pattern, the largest time per byte is more than 4 times the smallest, or
 !< if one search of 10**5 bytes takes more than 2 seconds. Then compares a class of 600 disjoint ranges with one of 6
 !< (issue #56, step 1.1): the ranges are searched by bisection, so it may cost at most 2 times as much per byte.
+!< The patterns with lookaheads are of step 5.1: each lookahead costs one more pass over the subject.
 !< Last, `test`, which does not track the groups, must be faster than `search` (step 1.2).
 program regex_scaling
 use, intrinsic :: iso_fortran_env, only : int64, output_unit, real64
@@ -13,8 +14,9 @@ implicit none
 character(len=1),  parameter :: BS = achar(92) !< Backslash (nvfortran reads backslash escapes in literals).
 character(len=12), parameter :: PATTERNS(5) = [character(len=12) :: '(a*)*b', '(a|aa)*c', '(a+a+)+b', '(a|a)*b', &
                                                 '('//BS//'w+'//BS//'s?)*!x'] !< Exponential for a backtracking engine.
-character(len=14), parameter :: ECMA_PATTERNS(6) = [character(len=14) :: '(a*)*b', '(?:(a)|b)*c', '(a|)*b', '(a?)*?b', &
-                                                     '(?:a|())*b', '(((a*)*)*)*b'] !< For the ECMAScript dialect.
+character(len=24), parameter :: ECMA_PATTERNS(10) = [character(len=24) :: '(a*)*b', '(?:(a)|b)*c', '(a|)*b', '(a?)*?b', &
+                                                      '(?:a|())*b', '(((a*)*)*)*b', '^(?=.*b)(?=.*c)(a*)*$', &
+                                                      '(?:a(?=.*b))*c', '(?=(a*)*b)', '(?:a(?=.*!(?!b)))*c'] !< For ECMAScript.
 integer,           parameter :: SIZES(3) = [1000, 10000, 100000]
 real(real64)                 :: per_byte(3) !< Time per byte (ns) for each size.
 real(real64)                 :: seconds     !< Time of one search.

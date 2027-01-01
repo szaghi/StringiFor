@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="382" height="158" viewBox="0 0 382 158">
+<rect width="382" height="158" rx="8" fill="#282c34"/>
+<circle cx="18" cy="16" r="6" fill="#ff5f56"/><circle cx="38" cy="16" r="6" fill="#ffbd2e"/>
+<circle cx="58" cy="16" r="6" fill="#27c93f"/>
+<text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="#dcdfe4" xml:space="preserve">
+<tspan x="18" y="59"><tspan fill="#98c379">$</tspan> regex_lookahead</tspan>
+<tspan x="18" y="78">pattern                   a(?=b*c)</tspan>
+<tspan x="18" y="97">subject                   a b b c a b b d</tspan>
+<tspan x="18" y="116">1. &lt;-- where b*c matches  <tspan fill="#61afef">.</tspan> <tspan fill="#e5c07b">^</tspan> <tspan fill="#e5c07b">^</tspan> <tspan fill="#e5c07b">^</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan></tspan>
+<tspan x="18" y="135">2. --&gt; a, if marked after <tspan fill="#98c379">a</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan> <tspan fill="#61afef">.</tspan></tspan>
+</text></svg>

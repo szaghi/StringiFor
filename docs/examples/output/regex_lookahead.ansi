@@ -1,0 +1,5 @@
+$ regex_lookahead
+pattern                   a(?=b*c)
+subject                   a b b c a b b d
+1. <-- where b*c matches  [34m.[0m [33m^[0m [33m^[0m [33m^[0m [34m.[0m [34m.[0m [34m.[0m [34m.[0m
+2. --> a, if marked after [32ma[0m [34m.[0m [34m.[0m [34m.[0m [34m.[0m [34m.[0m [34m.[0m [34m.[0m

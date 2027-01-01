@@ -48,7 +48,7 @@ is valid, it just looks for the letter `d`, and no error tells you. Compile with
 | `RE_LIMIT` | the pattern is well formed but above one of the limits below |
 
 Limits, beyond which the pattern is a compile error and never a crash: groups nested 200 deep, counts `{m,n}` up to
-1000, 1000 capturing groups, a compiled program of 100000 instructions (`(a{1000}){1000}` is too large).
+1000, 1000 capturing groups, 100 lookaheads, a compiled program of 100000 instructions (`(a{1000}){1000}` is too large).
 
 ## Dialects
 
@@ -77,6 +77,7 @@ The differences from the Python dialect, whose syntax is the one of [Syntax](#sy
 | `\xHH` from 80 up | the **byte** HH | the character U+00HH; the byte HH is `\uDCHH` |
 | named group | `(?P<name>...)` | `(?<name>...)`; a name may hold `$` |
 | `\cX`, `\0` | error | the control character of the letter X, NUL |
+| `(?=...)`, `(?!...)` | error | a [lookahead](#lookahead) |
 | `\p{...}`, `\P{...}` | error | a character with, or without, a [Unicode property](#unicode-properties) |
 | `\a`, `\A`, `\z`, `\Z` | bell, start and end of the subject | error |
 | `\` before a character that is not special | that character, unless a letter or a digit | error, except `\/` and, in a set, `\-` |
@@ -88,7 +89,7 @@ The differences from the Python dialect, whose syntax is the one of [Syntax](#sy
 | an empty iteration | ends the repetition | is refused (see [Matches and empty matches](#matches-and-empty-matches)) |
 
 Two things are not as in ECMAScript: the flags can start the pattern, `(?i)`, because JSON Schema has no other place for
-them; and what needs backtracking is an error, as in the Python dialect (see [Syntax](#syntax)). The same name for two
+them; and backreferences and lookbehind are errors, as in the Python dialect (see [Syntax](#syntax)). The same name for two
 groups, which ECMAScript 2025 allows in different alternatives, is an error too.
 
 Its grammar, in EBNF:
@@ -99,7 +100,7 @@ alternation   = concatenation { "|" concatenation } ;
 concatenation = { repeat } ;
 repeat        = atom [ quantifier [ "?" ] ] ;
 quantifier    = "*" | "+" | "?" | "{" count [ "," [ count ] ] "}" ;
-atom          = "(" [ "?:" | "?<" name ">" ] alternation ")" | "[" [ "^" ] { item } "]"
+atom          = "(" [ "?:" | "?<" name ">" | "?=" | "?!" ] alternation ")" | "[" [ "^" ] { item } "]"
               | "." | "^" | "$" | escape | character ;
 item          = ( character | escape ) [ "-" ( character | escape ) ] | class-escape ;
 class-escape  = "\" ( "d" | "D" | "w" | "W" | "s" | "S" | ( "p" | "P" ) "{" property "}" ) ;
@@ -110,7 +111,7 @@ flag          = "i" | "m" | "s" ;
 ```
 
 The ECMAScript dialect is checked against Node.js on random patterns and subjects (`bash scripts/oracle.sh regex-ecma`):
-20,000 random calls and about 3,700 fixed ones, every group compared, without a difference, and all the 69 cases of the
+30,000 random calls, 10,000 of them on patterns full of lookaheads, and about 3,700 fixed ones, every group compared, without a difference, and all the 69 cases of the
 JSON Schema test suite that have a `pattern` and a string.
 Only the meaning of the pattern changes: `finditer`, `findall`, `split` and `sub` go from a match to the next one, and
 read their templates, in the same way in the two dialects. The module procedures `re_search` and friends compile the
@@ -135,6 +136,28 @@ A name alone is a category or a binary property: a script needs `sc=` or `scx=`.
 `S` (symbols: `Sm`, `Sc`, `Sk`, `So`), `Z` (separators: `Zs`, `Zl`, `Zp`) and `C` (the rest: `Cc`, `Cf`, `Cs`, `Co`,
 `Cn`). The long names are those of the Unicode Character Database, with the case they have there; an unknown name is an
 error. An ill-formed byte has the category `Cs`, as a lone surrogate has in ECMAScript.
+
+### Lookahead
+
+In the ECMAScript dialect `(?=...)` matches nothing by itself, and holds where its content matches from there on;
+`(?!...)` holds where it does not. Several of them at the start of a pattern are conditions that must all be true:
+
+<<< @/examples/snippets/regex_tour-lookahead.f90
+
+The groups in a `(?=...)` are set, by the first match of its content; those in a `(?!...)` never are. A lookahead
+cannot be repeated by a quantifier, a group that holds one can. A pattern has at most 100 of them.
+
+A backtracking engine tries the lookahead again at each position, which can take a time quadratic or worse. Here each
+lookahead costs one pass over the subject, before the search: a run from the end to the start, with the content reversed,
+marks all the positions where it holds. The search then reads the marks, as it reads `^` or `\b`. An example is
+`a(?=b*c)`, where the second `a` is refused because no mark follows it:
+
+<p align="center"><img src="../examples/images/regex_lookahead.svg" alt="the two passes on the subject abbcabbd: the first, from right to left, marks positions 2, 3 and 4, where b*c matches; the second, from left to right, matches the a at 1, followed by a mark, and not the one at 5"></p>
+
+Lookaheads in a lookahead are marked first, from the innermost. The marks take one byte for each byte of the subject and
+each lookahead, and `finditer`, `findall`, `split` and `sub` find them once for all the matches. The groups in a lookahead
+are found after the match, with one more run from the position where it held. The method is that of A. Barrière and
+C. Pit-Claudel, [Linear Matching of JavaScript Regular Expressions](https://doi.org/10.1145/3656431), PLDI 2024.
 
 ## Matching
 
@@ -207,8 +230,8 @@ item          = ( character | escape ) [ "-" ( character | escape ) ] | class-es
 flag          = "i" | "m" | "s" ;
 ```
 
-Not supported (a compile error): backreferences `\1`, lookahead and lookbehind, possessive quantifiers, atomic groups,
-recursion, conditionals, scoped flags `(?i:...)`, octal escapes. These are the features that require backtracking.
+Not supported (a compile error): backreferences `\1`, lookahead (but in the [ECMAScript dialect](#lookahead)) and lookbehind, possessive quantifiers, atomic groups,
+recursion, conditionals, scoped flags `(?i:...)`, octal escapes.
 
 ## Characters, bytes and UTF-8
 
@@ -238,7 +261,7 @@ On the supported syntax the results are those of Python's `re` with `re.ASCII`, 
 `surrogateescape`: this is checked on random patterns and subjects (`bash scripts/oracle.sh regex`). The differences:
 
 - `\xHH` from 80 up is a byte, as in `unescape_c`; Python's is the character U+00HH (write `é` for `é`).
-- Patterns that need backtracking are rejected, as listed above; `\u` of a surrogate is rejected.
+- The constructs listed above as not supported are rejected; `\u` of a surrogate is rejected.
 - `findall` with two or more groups returns one group (`group=`, default the whole match), not tuples.
 - Templates of `sub` reject the octal escapes (`\0`, `\123`).
 - `$`, `\b` and the classes are ASCII only, as `re.ASCII`.
@@ -247,7 +270,11 @@ On the supported syntax the results are those of Python's `re` with `re.ASCII`, 
 
 The time is linear in the subject: `scripts/utf8/src/regex_scaling.f90` searches patterns that are exponential for a
 backtracking engine, as `(a*)*b` and `(a|aa)*c`, in both dialects, in up to 10⁵ bytes they do not match, and the time per byte stays
-constant (35 to 110 ns per byte on a desktop CPU). A backtracking engine does not finish them.
+constant (30 to 90 ns per byte on a desktop CPU). A backtracking engine does not finish them. The patterns with lookaheads
+are linear too, as `(?:a(?=.*b))*c` (25 ns per byte); a short lookahead costs about 12 ns per byte of the subject.
+
+This is the time of one search. `finditer` and the methods built on it make a search for each match, and a search may
+read up to the end of the subject before it knows its match, so with many matches the total can be quadratic.
 
 The ranges of a set are sorted, merged and searched by bisection, so a set of 600 ranges costs at most twice as much per
 byte as a set of 6 (the same program checks it). `test` takes about three quarters of the time of `search` on a pattern with a group.

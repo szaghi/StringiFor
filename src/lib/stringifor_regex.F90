@@ -10,7 +10,7 @@ module stringifor_regex
 !< Matching is by unit, as the rest of StringiFor: a well-formed UTF-8 sequence, or a single byte that is not part of one.
 !< Internally a unit is a code: its codepoint, or U+DC00 + b for an ill-formed byte b, as Python's surrogateescape.
 use, intrinsic :: iso_fortran_env, only : error_unit
-use penf, only : I4P
+use penf, only : I1P, I4P
 use stringifor_string_t, only : CK, string
 use stringifor_unicode_tables, only : ALPHABETIC_RANGES, CASE_FOLD_RUNS, CASE_FOLD_SIMPLE, GC_RADIX, &
                                       GENERAL_CATEGORY_MASKS, GENERAL_CATEGORY_NAMES, GENERAL_CATEGORY_RUNS, &
@@ -43,6 +43,7 @@ integer, parameter :: MAX_PROGRAM = 100000 !< Largest program, in instructions.
 integer, parameter :: MAX_DEPTH = 200      !< Deepest nesting of groups.
 integer, parameter :: MAX_REPEAT = 1000    !< Largest count of a {m,n} quantifier.
 integer, parameter :: MAX_GROUPS = 1000    !< Most capturing groups.
+integer, parameter :: MAX_LOOKS = 100      !< Most lookaheads: each one takes a byte per byte of the subject.
 integer, parameter :: MAX_RANGES = 2000000 !< Most ranges of all the classes.
 integer, parameter :: MAX_CODE = 1114111   !< Largest code of a unit (U+10FFFF).
 integer, parameter :: BYTE_BASE = 56320    !< Code of the ill-formed byte b: BYTE_BASE + b (U+DC00 + b).
@@ -66,6 +67,7 @@ integer, parameter :: OP_RESET = 14 !< Clear the slots arg1 to arg2: the groups 
 integer, parameter :: OP_ENTER = 15 !< Start an iteration that may be empty: no progress so far (ECMAScript).
 integer, parameter :: OP_LEAVE = 16 !< End that iteration: refuse it if it made no progress (ECMAScript).
 integer, parameter :: OP_CHARU = 17 !< Match a unit whose simple case folding is arg1 (ECMAScript).
+integer, parameter :: OP_LOOK = 18  !< Continue if the lookahead arg1 holds (arg2 = 1) or not (0), saving the position in arg3.
 
 ! assertions
 integer, parameter :: AS_BOT = 1    !< \A, and ^ without m: start of the subject.
@@ -92,6 +94,15 @@ integer, parameter :: N_GROUP = 6  !< A group, capturing if val1 > 0 (its number
 integer, parameter :: N_CAT = 7    !< A concatenation of the children.
 integer, parameter :: N_ALT = 8    !< An alternation of the children.
 integer, parameter :: N_REPEAT = 9 !< The child repeated val1 to val2 times (val2 < 0: no limit), greedy if val3 = 1.
+integer, parameter :: N_LOOK = 10  !< A lookahead, number val1, positive if val2 = 1: one child.
+
+! rows of regex%look and parser%look, a column per lookahead: they are numbered in the order of the pattern
+integer, parameter :: LOOK_BACK = 1  !< First instruction of the reversed body.
+integer, parameter :: LOOK_AHEAD = 2 !< First instruction of the body, 0 if there is no group to find.
+integer, parameter :: LOOK_G1 = 3    !< First group of the body.
+integer, parameter :: LOOK_G2 = 4    !< Last group of the body.
+integer, parameter :: LOOK_L2 = 5    !< Last lookahead of the body, itself if there is none.
+integer, parameter :: LOOK_BODY = 6  !< Node of the body.
 
 type :: regex
   !< A compiled regular expression.
@@ -101,6 +112,7 @@ type :: regex
   logical                   :: compiled = .false. !< True once compiled.
   integer                   :: ngroups = 0        !< Number of capturing groups.
   integer                   :: nregs = 0          !< Number of loop registers.
+  integer                   :: nlooks = 0         !< Number of lookaheads.
   integer                   :: nstack = 0         !< Size of the stack [[add_thread]] needs.
   integer,      allocatable :: op(:)              !< Instructions.
   integer,      allocatable :: arg1(:)            !< First argument of the instructions.
@@ -111,6 +123,7 @@ type :: regex
   integer,      allocatable :: class_last(:)      !< Last range of each class.
   logical,      allocatable :: class_negated(:)   !< True if the class is negated.
   type(string), allocatable :: names(:)           !< Name of each group, null if unnamed.
+  integer,      allocatable :: look(:,:)          !< Programs and contents of each lookahead, rows LOOK_*.
   contains
     procedure, pass(self) :: compile     !< Compile a pattern.
     procedure, pass(self) :: is_compiled !< Return true if the regex is compiled.
@@ -203,6 +216,9 @@ type :: parser
   integer                                :: ngroups = 0   !< Number of capturing groups.
   type(string), allocatable              :: names(:)      !< Names of the groups.
   integer                                :: nregs = 0     !< Number of loop registers.
+  integer                                :: nlooks = 0    !< Number of lookaheads.
+  integer                                :: look(6, MAX_LOOKS) = 0 !< Lookaheads, see regex%look.
+  logical                                :: reversed = .false. !< Compile for a run from right to left, without groups.
   integer                                :: npc = 0       !< Size of the program.
   integer,      allocatable              :: op(:)         !< Instructions.
   integer,      allocatable              :: arg1(:)       !< First arguments.
@@ -299,7 +315,7 @@ contains
   !< type(regex_match) :: m
   !< integer           :: category
   !< integer           :: iostat
-  !< logical           :: test_passed(11)
+  !< logical           :: test_passed(12)
   !< call re%compile('(?:(a)|b)*')
   !< m = re%search('ab')
   !< test_passed(1) = all(m%span(1)==[1, 1])
@@ -325,6 +341,8 @@ contains
   !< test_passed(10) = .not.re%test(char(206)//char(163)) ! ASCII only in the Python dialect
   !< call re%compile('^'//char(92)//'p{sc=Greek}'//char(92)//'P{Alphabetic}$', dialect=RE_ECMASCRIPT)
   !< test_passed(11) = re%test(char(207)//char(131)//'1').and..not.re%test('a1')
+  !< call re%compile('^(?=.*[0-9])(?!.* ).{4,}$', dialect=RE_ECMASCRIPT) ! a digit, no space, 4 characters or more
+  !< test_passed(12) = re%test('abc1').and..not.re%test('abcd').and..not.re%test('ab 1')
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
@@ -362,6 +380,9 @@ contains
     call compile_node(p, root)
     call emit(p, OP_SAVE, 1)
     call emit(p, OP_MATCH)
+    do i = 1, p%nlooks
+      call compile_look(p, i)
+    enddo
   endif
   if (present(category)) category = p%category
   if (present(iostat)) then
@@ -374,6 +395,7 @@ contains
   if (p%error /= 0) return
   self%ngroups = p%ngroups
   self%nregs = p%nregs
+  self%nlooks = p%nlooks
   self%nstack = 3 * p%npc + 3
   if (any(p%op(1:p%npc) == OP_ENTER)) self%nstack = 2 * self%nstack ! an instruction can be visited twice
   do i = 1, p%npc ! a reset saves all its slots, at each visit
@@ -387,6 +409,8 @@ contains
   self%class_first = p%class_first(1:p%nclasses)
   self%class_last = p%class_last(1:p%nclasses)
   self%class_negated = p%class_negated(1:p%nclasses)
+  if (allocated(self%look)) deallocate(self%look)
+  if (p%nlooks > 0) self%look = p%look(:, 1:p%nlooks)
   if (allocated(self%names)) deallocate(self%names)
   allocate(self%names(p%ngroups))
   do i = 1, p%ngroups
@@ -453,9 +477,19 @@ contains
   integer,          intent(in), optional :: start   !< First byte of the search, default 1.
   logical                                :: matched !< True if there is a match.
   integer                                :: none(0) !< No slot of the groups.
+  integer(I1P)                           :: no_looks(1, 1) !< No lookahead.
+  integer(I1P), allocatable              :: looks(:,:)     !< Where each lookahead holds.
 
-  call run_vm(self, subject, start, anchored=.false., full=.false., advance=.false., captures=.false., matched=matched, &
-              best=none)
+  if (self%nlooks == 0) then
+    no_looks = 0
+    call run_vm(self, subject, start, anchored=.false., full=.false., advance=.false., captures=.false., matched=matched, &
+                best=none, entry=1, nlook=1, looks=no_looks)
+  else
+    allocate(looks(len(subject) + 1, self%nlooks))
+    call find_looks(self, subject, start, len(subject) + 1, looks)
+    call run_vm(self, subject, start, anchored=.false., full=.false., advance=.false., captures=.false., matched=matched, &
+                best=none, entry=1, nlook=len(subject) + 1, looks=looks)
+  endif
   endfunction test_character
 
   pure function test_string(self, subject, start) result(matched)
@@ -1011,22 +1045,40 @@ contains
   enddo
   endfunction name_index
 
-  pure function run(self, subject, start, anchored, full, advance) result(found)
+  pure function run(self, subject, start, anchored, full, advance, looks) result(found)
   !< Run the Pike VM on the subject from the byte `start` and return the match with its groups.
   !<
   !< `anchored`: the match must start at `start`; `full`: it must end at the end of the subject; `advance`: an empty match
-  !< at `start` is not accepted (the search after an empty match, as Python's finditer, sub and split do).
+  !< at `start` is not accepted (the search after an empty match, as Python's finditer, sub and split do); `looks`: the
+  !< result of [[find_looks]], if there are lookaheads and it is known.
   type(regex),      intent(in)           :: self     !< The regex.
   character(len=*), intent(in)           :: subject  !< The subject.
   integer,          intent(in), optional :: start    !< First byte of the search, default 1.
   logical,          intent(in)           :: anchored !< The match must start at start.
   logical,          intent(in)           :: full     !< The match must end at the end of the subject.
   logical,          intent(in)           :: advance  !< No empty match at start.
+  integer(I1P),     intent(in), optional :: looks(len(subject) + 1, self%nlooks) !< Where each lookahead holds.
   type(regex_match)                      :: found    !< The match.
-  integer                                :: best(2 * (self%ngroups + 1) + self%nregs) !< Slots of the match.
+  integer                                :: best(2 * (self%ngroups + 1) + self%nlooks + self%nregs) !< Slots of the match.
+  integer(I1P)                           :: no_looks(1, 1) !< No lookahead.
+  integer(I1P), allocatable              :: table(:,:)     !< Where each lookahead holds, found here.
   integer                                :: g        !< Group counter.
 
-  call run_vm(self, subject, start, anchored, full, advance, captures=.true., matched=found%found, best=best)
+  if (self%nlooks == 0) then
+    no_looks = 0
+    call run_vm(self, subject, start, anchored, full, advance, captures=.true., matched=found%found, best=best, entry=1, &
+                nlook=1, looks=no_looks)
+  elseif (present(looks)) then
+    call run_vm(self, subject, start, anchored, full, advance, captures=.true., matched=found%found, best=best, entry=1, &
+                nlook=len(subject) + 1, looks=looks)
+    if (found%found) call find_look_groups(self, subject, looks, best)
+  else
+    allocate(table(len(subject) + 1, self%nlooks))
+    call find_looks(self, subject, start, len(subject) + 1, table)
+    call run_vm(self, subject, start, anchored, full, advance, captures=.true., matched=found%found, best=best, entry=1, &
+                nlook=len(subject) + 1, looks=table)
+    if (found%found) call find_look_groups(self, subject, table, best)
+  endif
   if (.not.found%found) return
   allocate(found%spans(2, 0:self%ngroups), found%texts(0:self%ngroups))
   do g = 0, self%ngroups
@@ -1040,7 +1092,161 @@ contains
   found%names = self%names
   endfunction run
 
-  pure subroutine run_vm(self, subject, start, anchored, full, advance, captures, matched, best)
+  pure subroutine find_looks(self, subject, start, nlook, looks)
+  !< Find the positions, from the byte `start` on, where each lookahead holds.
+  !<
+  !< `(?=B)` holds at a position if B matches from there to anywhere, that is if B reversed, read from right to left from
+  !< anywhere, can end there. So one run over the subject from its end, a thread starting at each position, finds all the
+  !< positions, in a time linear in the subject (Barriere and Pit-Claudel, Linear Matching of JavaScript Regular
+  !< Expressions, PLDI 2024, https://doi.org/10.1145/3656431).
+  !< The inner lookaheads, whose numbers are higher, are found first: the outer ones read them as assertions.
+  type(regex),      intent(in)           :: self     !< The regex.
+  character(len=*), intent(in)           :: subject  !< The subject.
+  integer,          intent(in), optional :: start    !< First byte, default 1.
+  integer,          intent(in)           :: nlook    !< Positions: len(subject) + 1.
+  integer(I1P),     intent(inout)        :: looks(nlook, self%nlooks) !< 1 where the lookahead holds, else 0.
+  integer,      allocatable              :: list_pc(:,:) !< Instructions of the threads of the two lists.
+  integer                                :: caps(1)  !< A slot, not used.
+  integer,      allocatable              :: list_cap(:) !< Slots of a list, not used.
+  integer,      allocatable              :: mark(:)  !< Generation in which each instruction was added.
+  integer,      allocatable              :: weak(:)  !< The same without progress, not used: there is no OP_ENTER.
+  integer,      allocatable              :: stack(:,:) !< Stack of the thread addition.
+  integer                                :: skipped  !< Capture slots: all left out.
+  integer                                :: first    !< First position.
+  integer                                :: m        !< Size of the program.
+  integer                                :: l        !< Lookahead.
+  integer                                :: cur      !< List of the current threads, 1 or 2.
+  integer                                :: cn       !< Number of current threads.
+  integer                                :: nn       !< Number of next threads.
+  integer                                :: gen      !< Generation of the current list.
+  integer                                :: i        !< Position.
+  integer                                :: len_unit !< Length of the unit before i.
+  integer(I4P)                           :: code     !< Code of the unit before i.
+  integer                                :: t        !< Thread counter.
+  integer                                :: pc       !< Instruction.
+
+  looks = 0
+  first = 1 ; if (present(start)) first = max(1, start)
+  if (first > nlook) return
+  m = size(self%op)
+  skipped = 2 * (self%ngroups + 1) + self%nlooks
+  allocate(list_pc(m, 2), list_cap(m), mark(m), weak(m), stack(2, self%nstack))
+  mark = 0
+  weak = 0
+  caps = 0
+  gen = 0
+  cur = 1
+  do l = self%nlooks, 1, -1
+    gen = gen + 1
+    cn = 0
+    i = nlook
+    do
+      call add_thread(self, subject, 1, skipped, stack, mark, weak, caps, list_pc(:, cur), list_cap, cn, gen, &
+                      self%look(LOOK_BACK, l), i, nlook, looks)
+      if (i > first) call unit_before(subject, first, i, code, len_unit)
+      nn = 0
+      do t = 1, cn
+        pc = list_pc(t, cur)
+        if (self%op(pc) == OP_MATCH) then
+          looks(i, l) = 1
+        elseif (i > first) then
+          if (takes(self, pc, code)) call add_thread(self, subject, 1, skipped, stack, mark, weak, caps, &
+                                                     list_pc(:, 3 - cur), list_cap, nn, gen + 1, pc + 1, i - len_unit, &
+                                                     nlook, looks)
+        endif
+      enddo
+      if (i == first) exit
+      cur = 3 - cur
+      cn = nn
+      gen = gen + 1
+      i = i - len_unit
+    enddo
+  enddo
+  endsubroutine find_looks
+
+  pure subroutine find_look_groups(self, subject, looks, best)
+  !< Set the groups in the positive lookaheads of a match: for each one it went through, from the outermost, run the body
+  !< from the position saved in its slot. As in ECMAScript they are those of the first match of the body, whatever follows.
+  type(regex),      intent(in)    :: self     !< The regex.
+  character(len=*), intent(in)    :: subject  !< The subject.
+  integer(I1P),     intent(in)    :: looks(len(subject) + 1, self%nlooks) !< Where each lookahead holds.
+  integer,          intent(inout) :: best(:)  !< Slots of the match.
+  integer                         :: inner(size(best)) !< Slots of the match of a body.
+  logical                         :: matched  !< The body matches: always true.
+  integer                         :: base     !< Slots before those of the lookaheads.
+  integer                         :: l        !< Lookahead.
+  integer                         :: last     !< Last lookahead of the body.
+  integer                         :: lo       !< First slot of the groups of the body.
+  integer                         :: hi       !< Last slot of the groups of the body.
+
+  base = 2 * (self%ngroups + 1)
+  do l = 1, self%nlooks
+    if (self%look(LOOK_AHEAD, l) == 0) cycle
+    if (best(base + l) == 0) cycle
+    call run_vm(self, subject, best(base + l), anchored=.true., full=.false., advance=.false., captures=.true., &
+                matched=matched, best=inner, entry=self%look(LOOK_AHEAD, l), nlook=len(subject) + 1, looks=looks)
+    if (.not.matched) cycle
+    lo = 2 * self%look(LOOK_G1, l) + 1
+    hi = 2 * self%look(LOOK_G2, l) + 2
+    best(lo:hi) = inner(lo:hi)
+    last = self%look(LOOK_L2, l)
+    best(base+l+1:base+last) = inner(base+l+1:base+last)
+  enddo
+  endsubroutine find_look_groups
+
+  pure subroutine unit_before(subject, first, pos, code, len_unit)
+  !< Return the unit that ends before the byte pos: the same units that are read from `first` on, because a byte that
+  !< starts a well-formed sequence is never inside another one.
+  character(len=*), intent(in)  :: subject  !< The subject.
+  integer,          intent(in)  :: first    !< First byte that can be read.
+  integer,          intent(in)  :: pos      !< Position after the unit, above first.
+  integer(I4P),     intent(out) :: code     !< Code of the unit.
+  integer,          intent(out) :: len_unit !< Length of the unit.
+  integer                       :: l        !< Length tried.
+
+  code = ichar(subject(pos-1:pos-1), I4P)
+  len_unit = 1
+  if (code < 128) return
+  do l = 2, min(4, pos - first)
+    call utf8_decode(subject, pos - l, code, len_unit)
+    if (len_unit == l) return
+  enddo
+  code = BYTE_BASE + ichar(subject(pos-1:pos-1), I4P)
+  len_unit = 1
+  endsubroutine unit_before
+
+  pure function takes(self, pc, code) result(ok)
+  !< Return true if the instruction pc consumes the unit.
+  type(regex),  intent(in) :: self !< The regex.
+  integer,      intent(in) :: pc   !< Instruction.
+  integer(I4P), intent(in) :: code !< Code of the unit.
+  logical                  :: ok   !< True if so.
+
+  select case (self%op(pc))
+  case (OP_CHAR)
+    ok = code == self%arg1(pc)
+  case (OP_CHARI)
+    ok = fold(code) == self%arg1(pc)
+  case (OP_CHARU)
+    if (code < 128) then
+      ok = fold(code) == self%arg1(pc)
+    else
+      ok = simple_case_fold(code) == self%arg1(pc)
+    endif
+  case (OP_ANY)
+    ok = code /= 10
+  case (OP_ANYLT)
+    ok = code /= 10 .and. code /= 13 .and. code /= 8232 .and. code /= 8233
+  case (OP_ANYNL)
+    ok = .true.
+  case (OP_CLASS)
+    ok = in_class(self, self%arg1(pc), code)
+  case default
+    ok = .false.
+  endselect
+  endfunction takes
+
+  pure subroutine run_vm(self, subject, start, anchored, full, advance, captures, matched, best, entry, nlook, looks)
   !< Run the Pike VM on the subject from the byte `start` (see [[run]]).
   !<
   !< With `captures` false the threads carry only the loop registers, the VM stops as soon as a thread matches, whatever
@@ -1054,6 +1260,9 @@ contains
   logical,          intent(in)           :: captures !< Track the groups.
   logical,          intent(out)          :: matched  !< True if there is a match.
   integer,          intent(inout)        :: best(:)  !< Slots of the match.
+  integer,          intent(in)           :: entry    !< First instruction: 1, or the body of a lookahead.
+  integer,          intent(in)           :: nlook    !< Positions of looks: len(subject) + 1, 1 if there are no lookaheads.
+  integer(I1P),     intent(in)           :: looks(nlook, *) !< 1 where each lookahead holds, see [[find_looks]].
   integer                                :: first    !< First byte of the search.
   integer                                :: n        !< Length of the subject.
   integer                                :: m        !< Size of the program.
@@ -1084,8 +1293,9 @@ contains
   first = 1 ; if (present(start)) first = max(1, start)
   if (first > n + 1) return
   m = size(self%op)
-  skipped = merge(0, 2 * (self%ngroups + 1), captures)
-  nslots = 2 * (self%ngroups + 1) + self%nregs - skipped
+  nslots = 2 * (self%ngroups + 1) + self%nlooks
+  skipped = merge(0, nslots, captures)
+  nslots = nslots + self%nregs - skipped
   nslots = max(1, nslots) ! a slot not used, so that the first element of a list exists
   allocate(list_pc(m, 2), list_cap(nslots, m, 2), caps(nslots), mark(m), weak(m), stack(2, self%nstack))
   mark = 0
@@ -1100,7 +1310,7 @@ contains
     if (.not.matched .and. (.not.anchored .or. i == first)) then
       caps = 0
       call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(:, cur), list_cap(:, :, cur), &
-                      cn, cgen, 1, i)
+                      cn, cgen, entry, i, nlook, looks)
     endif
     len_unit = 1
     code = -1
@@ -1133,28 +1343,9 @@ contains
         matched = .true.
         best = list_cap(:, t, cur)
         exit ! the threads after this one have a lower priority
-      case (OP_CHAR)
-        ok = i <= n .and. code == self%arg1(pc)
-      case (OP_CHARI)
-        ok = i <= n .and. fold(code) == self%arg1(pc)
-      case (OP_CHARU)
+      case default
         ok = i <= n
-        if (ok) then
-          if (code < 128) then
-            ok = fold(code) == self%arg1(pc)
-          else
-            ok = simple_case_fold(code) == self%arg1(pc)
-          endif
-        endif
-      case (OP_ANY)
-        ok = i <= n .and. code /= 10
-      case (OP_ANYLT)
-        ok = i <= n .and. code /= 10 .and. code /= 13 .and. code /= 8232 .and. code /= 8233
-      case (OP_ANYNL)
-        ok = i <= n
-      case (OP_CLASS)
-        ok = i <= n
-        if (ok) ok = in_class(self, self%arg1(pc), code)
+        if (ok) ok = takes(self, pc, code)
       endselect
       if (ok) then
         if (nslots == 1) then
@@ -1163,7 +1354,7 @@ contains
           caps = list_cap(:, t, cur)
         endif
         call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(:, nxt), &
-                        list_cap(:, :, nxt), nn, ngen, pc + 1, i + len_unit)
+                        list_cap(:, :, nxt), nn, ngen, pc + 1, i + len_unit, nlook, looks)
       endif
     enddo
     if (i > n) exit
@@ -1175,7 +1366,8 @@ contains
   enddo
   endsubroutine run_vm
 
-  pure subroutine add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc, list_cap, count, gen, pc0, pos)
+  pure subroutine add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc, list_cap, count, gen, pc0, &
+                             pos, nlook, looks)
   !< Add to a list the threads reached from the instruction pc0 at the position pos, in priority order.
   !<
   !< The epsilon closure is followed with an explicit stack, so a long program never overflows the call stack. A
@@ -1201,6 +1393,8 @@ contains
   integer,          intent(in)    :: gen        !< Generation of the list.
   integer,          intent(in)    :: pc0        !< First instruction.
   integer,          intent(in)    :: pos        !< Position.
+  integer,          intent(in)    :: nlook      !< Positions of looks.
+  integer(I1P),     intent(in)    :: looks(nlook, *) !< 1 where each lookahead holds.
   integer                         :: sp         !< Stack pointer.
   integer                         :: q          !< Instruction.
   integer                         :: slot       !< Slot.
@@ -1250,6 +1444,16 @@ contains
         endif
       case (OP_ASSERT)
         if (.not.assertion(self%arg1(q), subject, pos)) exit
+        q = q + 1
+      case (OP_LOOK)
+        if (looks(pos, self%arg1(q)) /= self%arg2(q)) exit
+        slot = self%arg3(q)
+        if (slot > 0 .and. skipped == 0) then
+          sp = sp + 1
+          stack(1, sp) = -slot
+          stack(2, sp) = caps(slot)
+          caps(slot) = pos
+        endif
         q = q + 1
       case (OP_RESET)
         if (skipped == 0) then
@@ -1419,14 +1623,23 @@ contains
   integer                                 :: pos        !< Where the next search starts.
   integer                                 :: k          !< Counter.
   logical                                 :: advance    !< The previous match was empty.
+  integer(I1P), allocatable               :: looks(:,:) !< Where each lookahead holds: found once for all the matches.
 
+  if (self%nlooks > 0) then
+    allocate(looks(len(subject) + 1, self%nlooks))
+    call find_looks(self, subject, start, len(subject) + 1, looks)
+  endif
   allocate(matches(8))
   n = 0
   pos = 1 ; if (present(start)) pos = max(1, start)
   advance = .false.
   do while (pos <= len(subject) + 1)
     if (limit > 0 .and. n >= limit) exit
-    found = run(self, subject, pos, anchored=.false., full=.false., advance=advance)
+    if (self%nlooks > 0) then
+      found = run(self, subject, pos, anchored=.false., full=.false., advance=advance, looks=looks)
+    else
+      found = run(self, subject, pos, anchored=.false., full=.false., advance=advance)
+    endif
     if (.not.found%found) exit
     if (n == size(matches)) then
       allocate(grown(2 * n))
@@ -2124,7 +2337,7 @@ contains
   start = p%ip
   call quantifier(p, p%ip, is_quantifier, lo, hi, after)
   if (.not.is_quantifier) return
-  if (p%kind(atom) == N_ASSERT .or. p%kind(atom) == N_EMPTY) then
+  if (p%kind(atom) == N_ASSERT .or. p%kind(atom) == N_EMPTY .or. p%kind(atom) == N_LOOK) then
     call fail(p, start, 'nothing to repeat')
     return
   endif
@@ -2226,6 +2439,8 @@ contains
   integer                     :: open  !< Position of the group opening.
   integer                     :: group !< Number of a capturing group, 0 if not capturing.
   integer                     :: inner !< Content of a group.
+  integer                     :: look  !< Number of a lookahead, 0 if the group is not one.
+  integer                     :: positive !< 1 for `(?=`, 0 for `(?!`.
   integer                     :: name  !< Start of a group name.
   integer                     :: close !< End of a group name.
   integer(I4P)                :: code  !< Code of a unit.
@@ -2241,11 +2456,24 @@ contains
       return
     endif
     group = -1
+    look = 0
+    positive = 0
     p%ip = p%ip + 1
     if (p%ip <= len(p%pattern)) then
       if (p%pattern(p%ip:p%ip) == '?') then
         if (p%ip + 1 <= len(p%pattern)) then
           if (p%pattern(p%ip+1:p%ip+1) == ':') then
+            group = 0
+            p%ip = p%ip + 2
+          elseif (p%ecma .and. index('=!', p%pattern(p%ip+1:p%ip+1)) > 0) then
+            if (p%nlooks == MAX_LOOKS) then
+              call fail(p, open, 'more than 100 lookaheads', RE_LIMIT)
+              return
+            endif
+            positive = merge(1, 0, p%pattern(p%ip+1:p%ip+1) == '=')
+            p%nlooks = p%nlooks + 1
+            look = p%nlooks
+            p%look(LOOK_G1, look) = p%ngroups + 1
             group = 0
             p%ip = p%ip + 2
           elseif (is_named_group(p)) then
@@ -2266,7 +2494,7 @@ contains
         endif
         if (group < 0 .and. p%error == 0) then
           if (p%ecma) then
-            call fail(p, p%ip, 'unsupported group: only (?:...), (?<name>...) and leading flags (?ims)')
+            call fail(p, p%ip, 'unsupported group: only (?:...), (?<name>...), (?=...), (?!...) and leading flags (?ims)')
           else
             call fail(p, p%ip, 'unsupported group: only (?:...), (?P<name>...) and leading flags (?ims)')
           endif
@@ -2284,7 +2512,15 @@ contains
       return
     endif
     p%ip = p%ip + 1 ! the ')'
-    call new_node(p, node, N_GROUP, group)
+    if (look > 0) then
+      call new_node(p, node, N_LOOK, look, positive)
+      p%look(LOOK_G2, look) = p%ngroups
+      p%look(LOOK_L2, look) = p%nlooks
+      p%look(LOOK_BODY, look) = inner
+      if (positive == 1 .and. p%ngroups >= p%look(LOOK_G1, look)) p%look(LOOK_AHEAD, look) = 1 ! set by compile_look
+    else
+      call new_node(p, node, N_GROUP, group)
+    endif
     p%child(node) = inner
   case ('[')
     call parse_class(p, node)
@@ -3172,7 +3408,7 @@ contains
   integer                  :: c     !< Child.
 
   select case (p%kind(node))
-  case (N_EMPTY, N_ASSERT)
+  case (N_EMPTY, N_ASSERT, N_LOOK)
     empty = .true.
   case (N_LIT, N_ANY, N_CLASS)
     empty = .false.
@@ -3206,6 +3442,22 @@ contains
   endselect
   endfunction nullable
 
+  pure subroutine compile_look(p, l)
+  !< Compile the programs of a lookahead: the body reversed, for [[find_looks]], and the body, for [[find_look_groups]].
+  type(parser), intent(inout) :: p !< Parser.
+  integer,      intent(in)    :: l !< The lookahead.
+
+  p%look(LOOK_BACK, l) = p%npc + 1
+  p%reversed = .true.
+  call compile_node(p, p%look(LOOK_BODY, l))
+  call emit(p, OP_MATCH)
+  p%reversed = .false.
+  if (p%look(LOOK_AHEAD, l) == 0) return
+  p%look(LOOK_AHEAD, l) = p%npc + 1
+  call compile_node(p, p%look(LOOK_BODY, l))
+  call emit(p, OP_MATCH)
+  endsubroutine compile_look
+
   pure recursive subroutine compile_node(p, node)
   !< Compile a node into the program.
   type(parser), intent(inout) :: p      !< Parser.
@@ -3213,6 +3465,7 @@ contains
   integer                     :: c      !< Child.
   integer                     :: k      !< Counter.
   integer, allocatable        :: jumps(:) !< Jumps to the end of an alternation.
+  integer, allocatable        :: children(:) !< Children of a concatenation to reverse.
   integer                     :: split  !< A split to patch.
   integer                     :: head   !< Head of a loop.
   integer                     :: reg    !< Register of a loop.
@@ -3243,15 +3496,27 @@ contains
     call emit(p, OP_CLASS, p%val1(node))
   case (N_ASSERT)
     call emit(p, OP_ASSERT, p%val1(node))
+  case (N_LOOK)
+    k = 0
+    if (p%look(LOOK_AHEAD, p%val1(node)) > 0) k = 2 * (p%ngroups + 1) + p%val1(node)
+    call emit(p, OP_LOOK, p%val1(node), p%val2(node), k)
   case (N_GROUP)
-    if (p%val1(node) > 0) call emit(p, OP_SAVE, 2 * p%val1(node))
+    if (p%val1(node) > 0 .and. .not.p%reversed) call emit(p, OP_SAVE, 2 * p%val1(node))
     call compile_node(p, p%child(node))
-    if (p%val1(node) > 0) call emit(p, OP_SAVE, 2 * p%val1(node) + 1)
+    if (p%val1(node) > 0 .and. .not.p%reversed) call emit(p, OP_SAVE, 2 * p%val1(node) + 1)
   case (N_CAT)
+    allocate(children(0))
     c = p%child(node)
     do while (c /= 0)
-      call compile_node(p, c)
+      if (p%reversed) then
+        children = [children, c]
+      else
+        call compile_node(p, c)
+      endif
       c = p%sibling(c)
+    enddo
+    do k = size(children), 1, -1
+      call compile_node(p, children(k))
     enddo
   case (N_ALT)
     allocate(jumps(0))
@@ -3339,18 +3604,25 @@ contains
   integer                     :: k        !< Counter.
   integer                     :: first    !< First group of the body.
   integer                     :: last     !< Last group of the body.
+  integer                     :: look1    !< First lookahead of the body.
+  integer                     :: look2    !< Last lookahead of the body.
   integer                     :: nopt     !< Copies of the body after the minimum ones.
   integer, allocatable        :: exits(:) !< Splits to patch to the end.
   logical                     :: empty    !< The body can match empty.
   logical                     :: loop     !< There is no maximum.
 
   c = p%child(node)
-  empty = nullable(p, c)
+  empty = nullable(p, c) .and. .not.p%reversed ! only what matches counts there, not in how many iterations
   first = MAX_GROUPS + 1
   last = 0
-  call group_range(p, c, first, last)
+  look1 = MAX_LOOKS + 1
+  look2 = 0
+  if (.not.p%reversed) then
+    call number_range(p, c, N_GROUP, first, last)
+    if (last >= first) call number_range(p, c, N_LOOK, look1, look2)
+  endif
   do k = 1, p%val1(node)
-    if (k > 1 .and. last >= first) call emit(p, OP_RESET, 2 * first, 2 * last + 1)
+    if (k > 1) call reset_groups(p, first, last, look1, look2)
     call compile_node(p, c)
   enddo
   loop = p%val2(node) < 0
@@ -3361,7 +3633,7 @@ contains
     call emit(p, OP_SPLIT)
     exits(k) = p%npc
     if (empty) call emit(p, OP_ENTER)
-    if (last >= first) call emit(p, OP_RESET, 2 * first, 2 * last + 1)
+    call reset_groups(p, first, last, look1, look2)
     call compile_node(p, c)
     if (empty) call emit(p, OP_LEAVE)
   enddo
@@ -3372,24 +3644,38 @@ contains
   enddo
   endsubroutine compile_ecma_repeat
 
-  pure recursive subroutine group_range(p, node, first, last)
-  !< Extend the range first..last to the capturing groups in a node: they are numbered in the order of the pattern.
+  pure subroutine reset_groups(p, first, last, look1, look2)
+  !< Clear the slots of the groups of an iteration, and of its lookaheads: a group in one not reached is cleared too.
+  type(parser), intent(inout) :: p     !< Parser.
+  integer,      intent(in)    :: first !< First group.
+  integer,      intent(in)    :: last  !< Last group, less than first if there is none.
+  integer,      intent(in)    :: look1 !< First lookahead.
+  integer,      intent(in)    :: look2 !< Last lookahead, less than the first if there is none.
+
+  if (last >= first) call emit(p, OP_RESET, 2 * first, 2 * last + 1)
+  if (look2 >= look1) call emit(p, OP_RESET, 2 * (p%ngroups + 1) + look1 - 1, 2 * (p%ngroups + 1) + look2 - 1)
+  endsubroutine reset_groups
+
+  pure recursive subroutine number_range(p, node, kind, first, last)
+  !< Extend the range first..last to the capturing groups, or to the lookaheads, in a node: both are numbered in the order
+  !< of the pattern.
   type(parser), intent(in)    :: p     !< Parser.
   integer,      intent(in)    :: node  !< The node.
-  integer,      intent(inout) :: first !< First group.
-  integer,      intent(inout) :: last  !< Last group.
+  integer,      intent(in)    :: kind  !< N_GROUP or N_LOOK.
+  integer,      intent(inout) :: first !< First number.
+  integer,      intent(inout) :: last  !< Last number.
   integer                     :: c     !< Child.
 
-  if (p%kind(node) == N_GROUP .and. p%val1(node) > 0) then
+  if (p%kind(node) == kind .and. p%val1(node) > 0) then
     first = min(first, p%val1(node))
     last = max(last, p%val1(node))
   endif
   c = p%child(node)
   do while (c /= 0)
-    call group_range(p, c, first, last)
+    call number_range(p, c, kind, first, last)
     c = p%sibling(c)
   enddo
-  endsubroutine group_range
+  endsubroutine number_range
 
   pure subroutine set_split(p, pc, body, out, greedy)
   !< Set the targets of a split: the body first if greedy, the exit first if lazy.

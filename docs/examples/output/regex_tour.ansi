@@ -7,4 +7,6 @@ ann example.org
 write to ann at example.org or bob at test.net
 a|b|c|
 Évora|Łódź|Αθήνα|
+1,234,567
+ T F
 error at byte 5: missing ), unterminated group opened at byte 1
