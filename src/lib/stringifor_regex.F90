@@ -12,8 +12,11 @@ module stringifor_regex
 use, intrinsic :: iso_fortran_env, only : error_unit
 use penf, only : I4P
 use stringifor_string_t, only : CK, string
-use stringifor_unicode_tables, only : CASE_FOLD_RUNS, CASE_FOLD_SIMPLE, GC_RADIX, GENERAL_CATEGORY_MASKS, &
-                                      GENERAL_CATEGORY_NAMES, GENERAL_CATEGORY_RUNS, in_ranges, simple_case_fold
+use stringifor_unicode_tables, only : ALPHABETIC_RANGES, CASE_FOLD_RUNS, CASE_FOLD_SIMPLE, GC_RADIX, &
+                                      GENERAL_CATEGORY_MASKS, GENERAL_CATEGORY_NAMES, GENERAL_CATEGORY_RUNS, &
+                                      ID_CONTINUE_RANGES, ID_START_RANGES, in_ranges, LOWERCASE_RANGES, &
+                                      SCRIPT_EXTENSION_RANGES, SCRIPT_EXTENSIONS, SCRIPT_NAMES, SCRIPT_NUMBERS, &
+                                      SCRIPT_RADIX, SCRIPT_RUNS, simple_case_fold, UPPERCASE_RANGES, WHITE_SPACE_RANGES
 use stringifor_utf8, only : utf8_decode
 
 implicit none
@@ -296,7 +299,7 @@ contains
   !< type(regex_match) :: m
   !< integer           :: category
   !< integer           :: iostat
-  !< logical           :: test_passed(10)
+  !< logical           :: test_passed(11)
   !< call re%compile('(?:(a)|b)*')
   !< m = re%search('ab')
   !< test_passed(1) = all(m%span(1)==[1, 1])
@@ -320,6 +323,8 @@ contains
   !< test_passed(9) = re%test(char(206)//char(163)).and.re%test(char(207)//char(130)) ! U+03A3 and U+03C2 for U+03C3
   !< call re%compile('^'//char(207)//char(131)//'$', flags='i')
   !< test_passed(10) = .not.re%test(char(206)//char(163)) ! ASCII only in the Python dialect
+  !< call re%compile('^'//char(92)//'p{sc=Greek}'//char(92)//'P{Alphabetic}$', dialect=RE_ECMASCRIPT)
+  !< test_passed(11) = re%test(char(207)//char(131)//'1').and..not.re%test('a1')
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
@@ -2707,7 +2712,8 @@ contains
   !< class being built.
   !<
   !< The names are those of ECMAScript, letter case included: a general category or a group of them, by its short or long
-  !< name, alone or after `General_Category=` or `gc=`; `Any`, `ASCII`, `Assigned`.
+  !< name, alone or after `General_Category=` or `gc=`; a script after `Script=`, `sc=`, `Script_Extensions=` or `scx=`;
+  !< `Any`, `ASCII`, `Assigned` and some binary properties.
   type(parser), intent(inout)   :: p       !< Parser.
   logical,      intent(out)     :: negated !< True for \P.
   integer                       :: start   !< Position of the backslash.
@@ -2740,17 +2746,82 @@ contains
     case ('Assigned')
       call add_categories(p, not(GENERAL_CATEGORY_MASKS(name_position('Cn', GENERAL_CATEGORY_NAMES))))
       return
+    case ('Alphabetic', 'Alpha')
+      call add_ranges(p, ALPHABETIC_RANGES)
+      return
+    case ('Lowercase', 'Lower')
+      call add_ranges(p, LOWERCASE_RANGES)
+      return
+    case ('Uppercase', 'Upper')
+      call add_ranges(p, UPPERCASE_RANGES)
+      return
+    case ('White_Space', 'space')
+      call add_ranges(p, WHITE_SPACE_RANGES)
+      return
+    case ('ID_Start', 'IDS')
+      call add_ranges(p, ID_START_RANGES)
+      return
+    case ('ID_Continue', 'IDC')
+      call add_ranges(p, ID_CONTINUE_RANGES)
+      return
     endselect
     k = name_position(text, GENERAL_CATEGORY_NAMES)
     if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k))
   case ('General_Category=', 'gc=')
     k = name_position(text(equal+1:), GENERAL_CATEGORY_NAMES)
     if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k))
+  case ('Script=', 'sc=', 'Script_Extensions=', 'scx=')
+    k = name_position(text(equal+1:), SCRIPT_NAMES)
+    if (k > 0) call add_script(p, SCRIPT_NUMBERS(k), extensions=index(text(1:equal), 'x') > 0)
   case default
     k = 0
   endselect
   if (k == 0) call fail(p, start, 'unknown Unicode property '//text)
   endsubroutine add_property
+
+  pure subroutine add_ranges(p, ranges)
+  !< Add to the class being built the codepoints of a table of ranges.
+  type(parser), intent(inout) :: p           !< Parser.
+  integer(I4P), intent(in)    :: ranges(:,:) !< Ranges [first, last].
+  integer                     :: r           !< Counter.
+
+  do r = 1, size(ranges, dim=2)
+    call add_range(p, ranges(1, r), ranges(2, r))
+  enddo
+  endsubroutine add_ranges
+
+  pure subroutine add_script(p, script, extensions)
+  !< Add to the class being built the codepoints of a script, or those that have it among their Script_Extensions: the
+  !< codepoints of the script but those listed in SCRIPT_EXTENSION_RANGES, and the listed ones that have it.
+  type(parser), intent(inout) :: p          !< Parser.
+  integer(I4P), intent(in)    :: script     !< Number of the script.
+  logical,      intent(in)    :: extensions !< Script_Extensions instead of Script.
+  integer                     :: r          !< Counter.
+  integer                     :: e          !< Counter.
+  integer(I4P)                :: first      !< First codepoint of a run.
+  integer(I4P)                :: last       !< Last codepoint of a run.
+
+  do r = 1, size(SCRIPT_RUNS)
+    if (mod(SCRIPT_RUNS(r), SCRIPT_RADIX) /= script) cycle
+    first = SCRIPT_RUNS(r) / SCRIPT_RADIX
+    last = MAX_CODE
+    if (r < size(SCRIPT_RUNS)) last = SCRIPT_RUNS(r+1) / SCRIPT_RADIX - 1
+    if (extensions) then
+      do e = 1, size(SCRIPT_EXTENSION_RANGES, dim=2)
+        if (SCRIPT_EXTENSION_RANGES(2, e) < first) cycle
+        if (SCRIPT_EXTENSION_RANGES(1, e) > last) exit
+        if (SCRIPT_EXTENSION_RANGES(1, e) > first) call add_range(p, first, SCRIPT_EXTENSION_RANGES(1, e) - 1)
+        first = SCRIPT_EXTENSION_RANGES(2, e) + 1
+      enddo
+    endif
+    if (first <= last) call add_range(p, first, last)
+  enddo
+  if (extensions) then
+    do e = 1, size(SCRIPT_EXTENSIONS, dim=2)
+      if (SCRIPT_EXTENSIONS(3, e) == script) call add_range(p, SCRIPT_EXTENSIONS(1, e), SCRIPT_EXTENSIONS(2, e))
+    enddo
+  endif
+  endsubroutine add_script
 
   pure subroutine add_categories(p, mask)
   !< Add to the class being built the codepoints of the general categories whose bit is set in the mask.
@@ -2782,13 +2853,14 @@ contains
   endfunction name_position
 
   pure subroutine add_complement(p, first)
-  !< Replace the ranges of the class from the range `first` on (sorted, disjoint) with their complement in [0, MAX_CODE].
+  !< Replace the ranges of the class from the range `first` on with their complement in [0, MAX_CODE].
   type(parser), intent(inout) :: p     !< Parser.
   integer,      intent(in)    :: first !< First range to complement.
   integer(I4P), allocatable   :: old(:,:) !< The ranges to complement.
   integer(I4P)                :: next  !< First code not yet covered.
   integer                     :: r     !< Counter.
 
+  call normalize_ranges(p, first)
   old = p%ranges(:, first:p%nranges)
   p%nranges = first - 1
   p%class_last(p%nclasses) = p%nranges
@@ -2822,7 +2894,7 @@ contains
       if (lo <= hi) call add_range(p, lo - 32, hi - 32)
     enddo
   endif
-  call normalize_ranges(p, k)
+  call normalize_ranges(p, p%class_first(k))
   endsubroutine close_class
 
   pure subroutine add_foldings(p, k, from_source)
@@ -2833,7 +2905,7 @@ contains
   logical,      intent(in)    :: from_source !< Add the foldings of the members, else the members' sources.
   integer(I4P), allocatable   :: members(:,:) !< Ranges of the class, sorted and disjoint.
 
-  call normalize_ranges(p, k)
+  call normalize_ranges(p, p%class_first(k))
   members = p%ranges(:, p%class_first(k):p%class_last(k))
   call add_run_foldings(p, members, CASE_FOLD_RUNS, from_source)
   call add_run_foldings(p, members, CASE_FOLD_SIMPLE, from_source)
@@ -2995,11 +3067,11 @@ contains
   endselect
   endsubroutine class_item
 
-  pure subroutine normalize_ranges(p, k)
-  !< Sort the ranges of the last class, k, and merge the overlapping and the adjacent ones, as [[in_class]] needs: a
-  !< bottom-up merge sort, O(n log n), skipped if they are already sorted.
+  pure subroutine normalize_ranges(p, first)
+  !< Sort the ranges of the last class from the range `first` on, and merge the overlapping and the adjacent ones, as
+  !< [[in_class]] needs: a bottom-up merge sort, O(n log n), skipped if they are already sorted.
   type(parser), intent(inout) :: p         !< Parser.
-  integer,      intent(in)    :: k         !< The class, the last one.
+  integer,      intent(in)    :: first     !< First range to sort.
   integer(I4P), allocatable   :: from(:,:) !< Ranges being merged.
   integer(I4P), allocatable   :: to(:,:)   !< Ranges merged.
   integer                     :: n         !< Number of ranges.
@@ -3012,9 +3084,9 @@ contains
   integer                     :: o         !< Counter of the ranges written.
   logical                     :: take_left !< The next range comes from the first run.
 
-  n = p%class_last(k) - p%class_first(k) + 1
+  n = p%nranges - first + 1
   if (n < 2) return
-  from = p%ranges(:, p%class_first(k):p%class_last(k))
+  from = p%ranges(:, first:p%nranges)
   if (any(from(1, 2:n) < from(1, 1:n-1))) then
     allocate(to(2, n))
     width = 1
@@ -3049,9 +3121,9 @@ contains
       from(:, o) = from(:, i)
     endif
   enddo
-  p%ranges(:, p%class_first(k):p%class_first(k)+o-1) = from(:, 1:o)
-  p%class_last(k) = p%class_first(k) + o - 1
-  p%nranges = p%class_last(k)
+  p%ranges(:, first:first+o-1) = from(:, 1:o)
+  p%nranges = first + o - 1
+  p%class_last(p%nclasses) = p%nranges
   endsubroutine normalize_ranges
 
   ! compiler

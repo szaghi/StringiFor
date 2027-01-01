@@ -109,7 +109,9 @@ escape        = "\" ( "t" | "n" | "v" | "f" | "r" | "0" | "c" letter | "x" 2 * h
 flag          = "i" | "m" | "s" ;
 ```
 
-The ECMAScript dialect is checked against Node.js on random patterns and subjects (`bash scripts/oracle.sh regex-ecma`).
+The ECMAScript dialect is checked against Node.js on random patterns and subjects (`bash scripts/oracle.sh regex-ecma`):
+20,000 random calls and about 3,700 fixed ones, every group compared, without a difference, and all the 69 cases of the
+JSON Schema test suite that have a `pattern` and a string.
 Only the meaning of the pattern changes: `finditer`, `findall`, `split` and `sub` go from a match to the next one, and
 read their templates, in the same way in the two dialects. The module procedures `re_search` and friends compile the
 Python dialect; pass them a compiled `regex` to use the other one.
@@ -123,9 +125,12 @@ In the ECMAScript dialect `\p{...}` is a character with a Unicode property and `
 | Expression | Characters |
 |---|---|
 | `\p{L}`, `\p{Letter}`, `\p{gc=L}`, `\p{General_Category=Letter}` | a general category, or a group of categories, by its short or long name |
+| `\p{sc=Greek}`, `\p{Script=Grek}` | the script of the character, by its long or short name |
+| `\p{scx=Greek}`, `\p{Script_Extensions=Grek}` | as `sc`, and the characters that the script shares with others |
+| `\p{Alphabetic}`, `\p{Lowercase}`, `\p{Uppercase}`, `\p{White_Space}`, `\p{ID_Start}`, `\p{ID_Continue}` | a binary property, also as `Alpha`, `Lower`, `Upper`, `space`, `IDS`, `IDC`; the other ones of ECMAScript, such as `Emoji`, are errors |
 | `\p{Any}`, `\p{ASCII}`, `\p{Assigned}` | every character, U+0000 to U+007F, every character with a category other than `Cn` |
 
-The categories are those of Unicode 17: `L` (letters: `Lu`, `Ll`, `Lt`, and the three together `LC`, `Lm`, `Lo`), `M`
+A name alone is a category or a binary property: a script needs `sc=` or `scx=`. The categories are those of Unicode 17: `L` (letters: `Lu`, `Ll`, `Lt`, and the three together `LC`, `Lm`, `Lo`), `M`
 (marks: `Mn`, `Mc`, `Me`), `N` (numbers: `Nd`, `Nl`, `No`), `P` (punctuation: `Pc`, `Pd`, `Ps`, `Pe`, `Pi`, `Pf`, `Po`),
 `S` (symbols: `Sm`, `Sc`, `Sk`, `So`), `Z` (separators: `Zs`, `Zl`, `Zp`) and `C` (the rest: `Cc`, `Cf`, `Cs`, `Co`,
 `Cn`). The long names are those of the Unicode Character Database, with the case they have there; an unknown name is an

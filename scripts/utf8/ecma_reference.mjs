@@ -34,4 +34,7 @@ const results = calls.map(([how, pattern, flags, subject, start]) => {
   const found = regex.exec(subject);
   return found === null ? null : found.indices.map((span) => span ?? null);
 });
-console.log(JSON.stringify({ node: process.version, unicode: process.versions.unicode, results }));
+// the codepoints of the calls this Unicode version does not assign: a later one may
+const text = calls.map(([, pattern, , subject]) => pattern + subject).join("");
+const unassigned = [...new Set(text.match(/\p{Cn}/gu))].map((character) => character.codePointAt(0));
+console.log(JSON.stringify({ unassigned, node: process.version, unicode: process.versions.unicode, results }));

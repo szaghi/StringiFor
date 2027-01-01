@@ -2008,6 +2008,16 @@ ECMA_ATOMS = [
     b"[\\P{Lu}]",
     b"[^\\P{Lu}a]",
     b"[\\p{P}\\p{Nd}]",
+    b"\\p{sc=Grek}",
+    b"\\P{scx=Greek}",
+    b"[^\\p{Script=Latin}]",
+    b"[\\P{scx=Zyyy}]",
+    b"\\p{Script_Extensions=Cyrl}",
+    b"\\p{Alphabetic}",
+    b"\\P{Lower}",
+    b"[\\p{Uppercase}\\p{space}]",
+    b"\\p{ID_Start}",
+    b"\\P{IDC}",
     *(c.encode() for c in "sK\u017f\u212a\u03c3\u03c2\u0416\u0436\u1e9e\u00df\u0130\u0131\u01c5\u01c6"),
     "[\u03b1-\u03c9]".encode(),
     "[^\u0436]".encode(),
@@ -2085,6 +2095,11 @@ ECMA_STRICT = [
     b"\\p{L",
     b"\\pL",
     b"\\p{letter}",
+    b"\\p{Greek}",
+    b"\\p{sc=greek}",
+    b"\\p{sc=Hrkt}",
+    b"\\p{Alphabetic=Yes}",
+    b"\\p{sc=}",
     b"\\p{Foo}",
     b"\\p{^L}",
     b"\\p{General_Category=Letter}",
@@ -2124,6 +2139,7 @@ ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"^b", b"m", "a\u2029b".encode()),
     (b"a$", b"m", "a\u2028b".encode()),
     (b"\\B", b"", b""),
+    (b"\\p{L}", b"", "\U00010940".encode()),  # assigned by Unicode 17
     *(
         (pattern, b"i", subject.encode())
         for pattern in (b"[^\\p{Lu}]", b"\\P{Lu}", b"[^\\P{Lu}]", b"\\w", b"\\W", b"[^\\W]", b"\\bx", b"x\\b")
@@ -2236,6 +2252,22 @@ def ecma_extra(seed: int = SEED) -> list[tuple[str, tuple[Arg, ...]]]:
     return calls
 
 
+SKIPPED = "?"  # the result of a call whose reference knows an older Unicode version
+
+
+def assigned_later(codes: list[int]) -> set[str]:
+    """The characters, among those unassigned for Node.js, that the pinned UCD assigns."""
+    import gen_unicode_tables as ucd  # noqa: PLC0415 (only the suites on Unicode properties need it)
+
+    texts = ucd.fetch(ucd.DEFAULT_VERSION, ucd.ROOT / "build" / "utf8" / f"ucd-{ucd.DEFAULT_VERSION}")
+    unassigned = [
+        (first, last)
+        for first, last, category in ucd.records(texts["extracted/DerivedGeneralCategory.txt"])
+        if category == "Cn"
+    ]
+    return {chr(c) for c in codes if not any(first <= c <= last for first, last in unassigned)}
+
+
 def ecma_references(calls: list[tuple[str, tuple[Arg, ...]]], work: Path) -> list[Result]:
     """The reference results of all the calls: Node.js, and the files for the JSON Schema cases."""
     requests, offsets = [], []
@@ -2258,15 +2290,18 @@ def ecma_references(calls: list[tuple[str, tuple[Arg, ...]]], work: Path) -> lis
         ).stdout
     )
     print(f"reference: Node.js {answer['node']}, Unicode {answer['unicode']}")
+    later = assigned_later(answer["unassigned"])
     results: list[Result] = []
     answers = zip(answer["results"], offsets, strict=True)
     verdicts = iter(ecma_schema_cases())
-    for name, _ in calls:
+    for name, call in calls:
         if name == "ecma_schema":
             results.append(next(verdicts)[2])
             continue
         found, positions = next(answers)
-        if found == "E":
+        if later and later & {*text(call[0]), *text(call[2])} and found != "E":
+            results.append(SKIPPED)
+        elif found == "E":
             results.append("E")
         elif name == "ecma_test":
             results.append(found is not None)
@@ -3004,9 +3039,13 @@ def run(args: argparse.Namespace) -> int:
     stricter: Counter[str] = Counter()
     schema: Counter[str] = Counter()
     rejected: list[Arg] = []
+    skipped = 0
     per_op: Counter[str] = Counter(name for name, _ in calls)
     shown = 0
     for (name, call), got, result in zip(calls, results, references, strict=True):
+        if result == SKIPPED:
+            skipped += 1
+            continue
         expected = encode_result(result)
         reason = known_issue(args.compiler, name, call) if got != expected else None
         if name == "ecma_schema":
@@ -3027,6 +3066,8 @@ def run(args: argparse.Namespace) -> int:
                 )
     for name in per_op:
         print(f"{name:20s} {per_op[name]:7d} calls {mismatches[name]:6d} mismatches")
+    if skipped:
+        print(f"characters newer than the reference's Unicode: {skipped} call(s) not compared")
     if stricter:
         print(f"patterns rejected by StringiFor only: {sum(stricter.values())} call(s)")
         if args.show_rejected:
