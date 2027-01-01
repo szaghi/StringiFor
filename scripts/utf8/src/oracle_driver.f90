@@ -8,7 +8,7 @@
 !< The driver does not use the methods under test to parse its input: lines, fields and hexadecimal are handled here.
 program oracle_driver
 use, intrinsic :: iso_fortran_env, only : error_unit, input_unit, int32, int64, output_unit, real32, real64
-use stringifor, only : bom_encoding, from_codepoints, to_utf8, I1P, I4P, I8P, regex, regex_match, scan, shortest, SF_CHARS, SF_COLUMNS, string, strless_natural, &
+use stringifor, only : bom_encoding, from_codepoints, to_utf8, I1P, I4P, I8P, regex, regex_match, scan, RE_ECMASCRIPT, RE_PYTHON, shortest, SF_CHARS, SF_COLUMNS, string, strless_natural, &
                        strless_nocase, strsort, verify
 implicit none
 character(len=:), allocatable :: line     !< Current line.
@@ -347,21 +347,23 @@ do
     tokens = str_list(arg(2))
     call strsort(tokens)
     call put_null_list(tokens)
-  case ('re_search', 're_match', 're_fullmatch', 're_test') ! pattern, flags, subject, start
-    call re%compile(raw(s), flags=unhex(arg(3)), iostat=status)
+  case ('re_search', 're_match', 're_fullmatch', 're_test', &
+        'ecma_search', 'ecma_match', 'ecma_fullmatch', 'ecma_test', 'ecma_schema') ! pattern, flags, subject, start
+    call re%compile(raw(s), flags=unhex(arg(3)), iostat=status, &
+                    dialect=merge(RE_ECMASCRIPT, RE_PYTHON, index(arg(1), 'ecma_') == 1))
     if (status /= 0) then
       write(output_unit, '(a)') 'E'
       cycle
     endif
     t = unhex(arg(4))
-    if (arg(1) == 're_test') then
+    if (arg(1) == 're_test' .or. arg(1) == 'ecma_test' .or. arg(1) == 'ecma_schema') then
       call put_logical(re%test(t, start=int_arg(5)))
       cycle
     endif
     select case (arg(1))
-    case ('re_search')
+    case ('re_search', 'ecma_search')
       found = re%search(t, start=int_arg(5))
-    case ('re_match')
+    case ('re_match', 'ecma_match')
       found = re%match(t, start=int_arg(5))
     case default
       found = re%fullmatch(t, start=int_arg(5))

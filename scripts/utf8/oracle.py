@@ -32,6 +32,10 @@ Suites:
   regex       regular expressions (Phase 10 of #51): search, match, fullmatch and test of random patterns of the supported
               syntax on random subjects and on the corpus, against Python's re with re.ASCII on the subject decoded
               with surrogateescape; a pattern StringiFor rejects and Python accepts is allowed and counted
+  regex-ecma  the ECMAScript dialect of the regular expressions (#56): search, match, fullmatch and test of random
+              patterns, against Node.js (ecma_reference.mjs) with the flag u, the subject decoded with surrogateescape;
+              then the cases of the optional ECMAScript files of the JSON Schema test suite (data/), against the
+              verdicts of the files: at least ECMA_SCHEMA_AGREE of them must agree
   sort        strsort (Phase 9 of #51): byte, caseless and natural order, the permutation, stability on duplicates,
               not allocated strings; the reference is Python's stable sorted with a key, and byte order is checked to
               be codepoint order on well-formed UTF-8
@@ -58,6 +62,7 @@ import argparse
 import codecs
 import fnmatch
 import itertools
+import json
 import os
 import random
 import re
@@ -1917,6 +1922,163 @@ def check_regex_reference() -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------------- numbers suite
+# The ECMAScript dialect (#56): the reference is Node.js. StringiFor's code of an ill-formed byte b, U+DC00 + b, is the
+# lone surrogate of Python's surrogateescape, and a lone surrogate is a character for Node.js with the flag u.
+ECMA_ATOMS = [
+    b"a",
+    b"b",
+    b"A",
+    b"x",
+    b"-",
+    b" ",
+    b"\n",
+    "\u00e9".encode(),
+    "\U0001f600".encode(),
+    b"\xff",
+    b"\\d",
+    b"\\w",
+    b"\\D",
+    b"\\W",
+    b"\\.",
+    b"\\x41",
+    b"\\u00e9",
+    b"\\t",
+    b"[ab]",
+    b"[^a]",
+    b"[a-c]",
+    b"[\\d_]",
+    b"[\\W]",
+    b"[-a]",
+    b"[a-]",
+    "[\u00e9-\U0001f600]".encode(),
+    b"[^\\n]",
+    b"[A-Z]",
+    b"^",
+    b"\\b",
+]
+ECMA_QUANTIFIERS = [b"*", b"+", b"?", b"{2}", b"{1,}", b"{0,1}", b"{1,3}", b"{0}"]
+ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS
+ECMA_FLAGS = [b"m"]
+ECMA_MALFORMED = [b"(", b")", b"[", b"*", b"a{2,1}", b"\\q"]
+ECMA_REPEAT_GROUPS = False  # the groups in repetitions differ from Python's (step 2.4)
+ECMA_CALLS = 8000  # random calls
+ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
+ECMA_SCHEMA_AGREE = 46  # of the 69 cases of the JSON Schema test suite
+ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
+    (b"a|ab", b"", b"ab"),
+    (b"(a+)(b*)", b"", b"aaab"),
+    (b"(a+?)(b*)", b"", b"aaab"),
+    (b"x*", b"", b"abxd"),
+    (b"(a)|b", b"", b"b"),
+    (b"a{2,3}?", b"", b"aaaa"),
+]
+
+
+def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
+    """A random pattern of the ECMAScript dialect (and, at times, a malformed one)."""
+    items = []
+    for _ in range(rng.randint(1, 4)):
+        group = rng.random() < 0.25 and depth < 3
+        if group:
+            item = rng.choice([b"(", b"(?:"]) + ecma_pattern(rng, depth + 1) + b")"
+        else:
+            item = rng.choice(ECMA_ATOMS)
+        if rng.random() < 0.35 and (ECMA_REPEAT_GROUPS or not group):
+            item += rng.choice(ECMA_QUANTIFIERS)
+            if rng.random() < 0.3:
+                item += b"?"
+        items.append(item)
+    pattern = b"".join(items)
+    if rng.random() < 0.25:
+        pattern += b"|" + ecma_pattern(rng, depth + 1)
+    if depth == 0 and rng.random() < 0.05:
+        pattern = rng.choice(ECMA_MALFORMED) + pattern
+    return pattern
+
+
+def ecma_schema_cases() -> list[tuple[bytes, bytes, bool]]:
+    """The cases (pattern, subject, valid) of the JSON Schema test suite with `pattern` and a string."""
+    folder = Path(__file__).resolve().parent / "data" / "json-schema-test-suite"
+    found = []
+    for name in ("ecmascript-regex.json", "non-bmp-regex.json"):
+        for group in json.loads((folder / name).read_text(encoding="utf-8"))["tests"]:
+            if "pattern" in group["schema"]:
+                found.extend(
+                    (group["schema"]["pattern"].encode(), test["data"].encode(), test["valid"])
+                    for test in group["tests"]
+                    if isinstance(test["data"], str)
+                )
+    return found
+
+
+def ecma_extra() -> list[tuple[str, tuple[Arg, ...]]]:
+    """The fixed cases, the random patterns, on random subjects and on corpus strings, and the JSON Schema cases."""
+    rng = random.Random(SEED)
+    corpus = [data for _, data in cases(SEED, RANDOM) if len(data) <= ECMA_MAX_SUBJECT]
+    hows = ("ecma_search", "ecma_match", "ecma_fullmatch", "ecma_test")
+    calls: list[tuple[str, tuple[Arg, ...]]] = []
+    for pattern, flags, subject in ECMA_FIXED:
+        calls.extend((how, (pattern, flags, subject, 1)) for how in hows)
+    for _ in range(ECMA_CALLS):
+        subject = b"".join(
+            rng.choice(ECMA_SUBJECT_UNITS) for _ in range(rng.randint(0, 10))
+        )
+        if rng.random() < 0.2:
+            subject = rng.choice(corpus)
+        flags = b"".join(f for f in ECMA_FLAGS if rng.random() < 0.25)
+        start = 1 if rng.random() < 0.8 else rng.choice(char_offsets(subject))
+        calls.append((rng.choice(hows), (ecma_pattern(rng), flags, subject, start)))
+    calls.extend(
+        ("ecma_schema", (pattern, b"", subject, 1))
+        for pattern, subject, _ in ecma_schema_cases()
+    )
+    return calls
+
+
+def ecma_references(calls: list[tuple[str, tuple[Arg, ...]]], work: Path) -> list[Result]:
+    """The reference results of all the calls: Node.js, and the files for the JSON Schema cases."""
+    requests, offsets = [], []
+    for name, (pattern, flags, subject, start) in calls:
+        if name == "ecma_schema":
+            continue
+        position, positions = 0, {}  # UTF-16 index -> byte position
+        for unit, byte in itertools.zip_longest(units(subject), char_offsets(subject)):
+            positions[position] = byte
+            position += 2 if unit is not None and len(unit) == 4 else 1
+        offsets.append(positions)
+        index = next(i for i, byte in positions.items() if byte == start)
+        how = name.removeprefix("ecma_").replace("test", "search")
+        requests.append([how, text(pattern), flags.decode(), text(subject), index])
+    (work / "ecma.json").write_text(json.dumps(requests), encoding="ascii")
+    script = Path(__file__).resolve().parent / "ecma_reference.mjs"
+    answer = json.loads(
+        subprocess.run(
+            ["node", script, work / "ecma.json"], capture_output=True, check=True
+        ).stdout
+    )
+    print(f"reference: Node.js {answer['node']}, Unicode {answer['unicode']}")
+    results: list[Result] = []
+    answers = zip(answer["results"], offsets, strict=True)
+    verdicts = iter(ecma_schema_cases())
+    for name, _ in calls:
+        if name == "ecma_schema":
+            results.append(next(verdicts)[2])
+            continue
+        found, positions = next(answers)
+        if found == "E":
+            results.append("E")
+        elif name == "ecma_test":
+            results.append(found is not None)
+        elif found is None:
+            results.append("-")
+        else:
+            spans = []
+            for span in found:
+                spans += [0, -1] if span is None else [positions[span[0]], positions[span[1]] - 1]
+            results.append(spans)
+    return results
+
+
 NUMBER_RE = re.compile(
     rb"[ \t]*([+-]?)(?:(\d+\.?\d*|\.\d+)(?:[eEdD]([+-]?\d+)|(?<=[.\d])([+-]\d{3}))?)[ \t]*\Z"
 )
@@ -2213,6 +2375,7 @@ EXTRA = {
     "casefold": casefold_extra,
     "sort": sort_extra,
     "regex": regex_extra,
+    "regex-ecma": ecma_extra,
 }
 SELF_CHECKS = {
     "escape": check_escape_reference,
@@ -2462,6 +2625,7 @@ SUITES: dict[str, list[Op]] = {
             lambda p, f, d, n, t: regex_sub(p, f, d, n, t, nsub=True),
         ),
     ],
+    "regex-ecma": [],  # the calls are those of ecma_extra, the results those of ecma_references
     "sort": [
         Op("strsort", sort_lists, lambda items: sort_with(items, "bytes")),
         Op("strsort_index", sort_lists, sort_index),
@@ -2518,6 +2682,12 @@ SUITES: dict[str, list[Op]] = {
         Op("xml_roundtrip_attribute", single, lambda d: d),
     ],
 }
+
+
+# Suites whose references are computed all at once: suite -> function of the calls and of the work directory.
+REFERENCES: dict[
+    str, Callable[[list[tuple[str, tuple[Arg, ...]]], Path], list[Result]]
+] = {"regex-ecma": ecma_references}
 
 
 # Results that are wrong because of a compiler, not of StringiFor: compiler -> [(reason, predicate)].
@@ -2623,19 +2793,27 @@ def run(args: argparse.Namespace) -> int:
     if len(results) != len(calls):
         print(f"oracle: {len(calls)} calls, {len(results)} results", file=sys.stderr)
         return 1
-    reference = {op.name: op.reference for op in SUITES[args.suite]}
+    if args.suite in REFERENCES:
+        references = REFERENCES[args.suite](calls, work)
+    else:
+        reference = {op.name: op.reference for op in SUITES[args.suite]}
+        references = [reference[name](*call) for name, call in calls]
     mismatches: Counter[str] = Counter()
     known: Counter[str] = Counter()
     stricter: Counter[str] = Counter()
+    schema: Counter[str] = Counter()
+    rejected: list[Arg] = []
     per_op: Counter[str] = Counter(name for name, _ in calls)
     shown = 0
-    for (name, call), got in zip(calls, results, strict=True):
-        expected = encode_result(reference[name](*call))
+    for (name, call), got, result in zip(calls, results, references, strict=True):
+        expected = encode_result(result)
         reason = known_issue(args.compiler, name, call) if got != expected else None
-        if args.suite == "regex" and got == "E" and expected != "E":
-            stricter[name] += (
-                1  # a pattern StringiFor rejects and Python accepts: allowed, counted
-            )
+        if name == "ecma_schema":
+            schema["agree" if got == expected else "differ"] += 1
+        elif args.suite.startswith("regex") and got == "E" and expected != "E":
+            # a pattern StringiFor rejects and the reference accepts: allowed, counted
+            stricter[name] += 1
+            rejected.append(call[0])
         elif reason is not None:
             known[reason] += 1
         elif got != expected:
@@ -2650,8 +2828,17 @@ def run(args: argparse.Namespace) -> int:
         print(f"{name:20s} {per_op[name]:7d} calls {mismatches[name]:6d} mismatches")
     if stricter:
         print(f"patterns rejected by StringiFor only: {sum(stricter.values())} call(s)")
+        if args.show_rejected:
+            for pattern in rejected:
+                print(f"  {pattern!r}")
     for reason, n in known.items():
         print(f"KNOWN COMPILER ISSUE ({n} calls): {reason}")
+    if schema:
+        print(
+            f"JSON Schema test suite: {schema['agree']} of {schema.total()} cases agree "
+            f"(at least {ECMA_SCHEMA_AGREE} required)"
+        )
+        mismatches["ecma_schema"] += max(0, ECMA_SCHEMA_AGREE - schema["agree"])
     total = sum(mismatches.values())
     print(
         f"oracle {args.suite}: {len(calls)} calls, {total} mismatch(es), "
@@ -2686,6 +2873,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--show", type=int, default=20, help="mismatches shown at most (default 20)"
+    )
+    parser.add_argument(
+        "--show-rejected",
+        action="store_true",
+        help="list the patterns only StringiFor rejects (suites regex and regex-ecma)",
     )
     parser.add_argument(
         "--self-test",

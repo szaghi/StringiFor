@@ -60,6 +60,8 @@ jobs:
         bash scripts/oracle.sh casefold
         bash scripts/oracle.sh sort
         bash scripts/oracle.sh regex
+        bash scripts/oracle.sh regex-ecma
+        bash scripts/oracle.sh regex-ecma --self-test
 
     - name: Check that strsort scales as n log n
       run: build/utf8/gfortran/bin/sort_scaling

@@ -18,7 +18,7 @@ Python would find first, and on the syntax it supports it gives the same results
 
 ## Compiling
 
-`call re%compile(pattern[, flags][, iostat][, iomsg][, category])` parses and compiles the pattern. `flags` holds letters:
+`call re%compile(pattern[, flags][, iostat][, iomsg][, category][, dialect])` parses and compiles the pattern. `flags` holds letters:
 
 | Flag | Meaning |
 |---|---|
@@ -49,6 +49,24 @@ is valid, it just looks for the letter `d`, and no error tells you. Compile with
 
 Limits, beyond which the pattern is a compile error and never a crash: groups nested 200 deep, counts `{m,n}` up to
 1000, 1000 capturing groups, a compiled program of 100000 instructions (`(a{1000}){1000}` is too large).
+
+## Dialects
+
+`dialect` chooses what the pattern means:
+
+| Constant | Syntax and results |
+|---|---|
+| `RE_PYTHON` | those of Python's `re` with `re.ASCII`: the default, and what this page describes unless it says otherwise |
+| `RE_ECMASCRIPT` | those of ECMAScript with the flag `u`, which JSON Schema prescribes for its `pattern` |
+
+```fortran
+call re%compile('^[a-z]+$', dialect=RE_ECMASCRIPT)
+```
+
+The ECMAScript dialect is checked against Node.js on random patterns and subjects (`bash scripts/oracle.sh regex-ecma`).
+Only the meaning of the pattern changes: `finditer`, `findall`, `split` and `sub` go from a match to the next one, and
+read their templates, in the same way in the two dialects. The module procedures `re_search` and friends compile the
+Python dialect; pass them a compiled `regex` to use the other one.
 
 ## Matching
 

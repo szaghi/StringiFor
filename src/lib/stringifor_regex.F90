@@ -19,12 +19,16 @@ private
 public :: regex
 public :: regex_match
 public :: string ! the type of the texts the regexes return
+public :: RE_PYTHON, RE_ECMASCRIPT
 public :: RE_OK, RE_SYNTAX, RE_LIMIT
 public :: re_findall
 public :: re_fullmatch
 public :: re_search
 public :: re_split
 public :: re_sub
+
+integer, parameter :: RE_PYTHON = 0     !< Dialect of compile: the syntax and the results of Python's re.ASCII (default).
+integer, parameter :: RE_ECMASCRIPT = 1 !< Dialect of compile: ECMAScript with the flag u, as the patterns of JSON Schema.
 
 integer, parameter :: RE_OK = 0     !< Category of compile: the pattern is compiled.
 integer, parameter :: RE_SYNTAX = 1 !< Category of compile: the pattern is malformed, or uses what is not supported.
@@ -161,6 +165,7 @@ type :: parser
   !< State of the parser and of the compiler of a pattern.
   character(kind=CK, len=:), allocatable :: pattern       !< The pattern.
   integer                                :: ip = 1        !< Position in the pattern.
+  logical                                :: ecma = .false.      !< ECMAScript dialect.
   logical                                :: nocase = .false.    !< Flag i.
   logical                                :: multiline = .false. !< Flag m.
   logical                                :: dotall = .false.    !< Flag s.
@@ -192,7 +197,7 @@ endtype parser
 
 contains
   ! public methods of regex
-  subroutine compile(self, pattern, flags, iostat, iomsg, category)
+  subroutine compile(self, pattern, flags, iostat, iomsg, category, dialect)
   !< Compile a pattern.
   !<
   !< `flags` holds the letters of the flags: `i` (ASCII case ignored), `m` (multiline: `^` and `$` at the line ends), `s`
@@ -200,6 +205,8 @@ contains
   !< position of the error and `iomsg` says what it is, and the regex is left not compiled; without `iostat` the program
   !< stops with that message. `category` tells the malformed patterns (`RE_SYNTAX`) from those above a limit (`RE_LIMIT`)
   !< without reading the message; it is `RE_OK` if there is no error.
+  !<
+  !< `dialect` chooses the syntax and the meaning of the pattern: `RE_PYTHON` (default) or `RE_ECMASCRIPT`.
   !<
   !<```fortran
   !< type(regex) :: re
@@ -254,6 +261,7 @@ contains
   integer,          intent(out),    optional :: iostat  !< Byte position of the error, 0 if none.
   character(len=*), intent(inout),  optional :: iomsg   !< Message of the error.
   integer,          intent(out),    optional :: category !< Category of the error: RE_OK, RE_SYNTAX or RE_LIMIT.
+  integer,          intent(in),     optional :: dialect !< Dialect: RE_PYTHON (default) or RE_ECMASCRIPT.
   type(parser)                               :: p       !< Parser.
   integer                                    :: root    !< Root of the tree.
   integer                                    :: i       !< Counter.
@@ -261,6 +269,10 @@ contains
   self%compiled = .false.
   p%pattern = pattern
   p%message = ''
+  if (present(dialect)) then
+    p%ecma = dialect == RE_ECMASCRIPT
+    if (dialect /= RE_PYTHON .and. dialect /= RE_ECMASCRIPT) call fail(p, 1, 'unknown dialect')
+  endif
   allocate(p%kind(8), p%val1(8), p%val2(8), p%val3(8), p%child(8), p%sibling(8))
   allocate(p%ranges(2, 16), p%class_first(4), p%class_last(4), p%class_negated(4), p%names(4))
   allocate(p%op(16), p%arg1(16), p%arg2(16), p%arg3(16))
@@ -269,7 +281,7 @@ contains
       call set_flag(p, flags(i:i), 0)
     enddo
   endif
-  call parse_global_flags(p)
+  if (p%error == 0) call parse_global_flags(p)
   if (p%error == 0) call parse_alternation(p, 0, root)
   if (p%error == 0 .and. p%ip <= len(p%pattern)) call fail(p, p%ip, 'unbalanced )') ! the only way the parser stops early
   if (p%error == 0) then

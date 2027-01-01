@@ -32,6 +32,11 @@ built with any compiler (`FC=nvfortran ...`); their products go to `build/utf8/`
 - `bash scripts/oracle.sh SUITE`: calls the methods on a corpus of byte strings (`scripts/utf8/corpus.py`: ASCII,
   UTF-8, every ill-formed class, Latin-1, binary) and compares each result with a Python reference
   (`scripts/utf8/oracle.py`, where every documented difference from Python is written). `--list` shows the suites.
+  The suite `regex-ecma`, the ECMAScript dialect of the regular expressions, takes its reference from Node.js
+  (`scripts/utf8/ecma_reference.mjs`, `node` must be on `PATH`) and from the optional ECMAScript files of the
+  [JSON Schema test suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite), copied with their licence in
+  `scripts/utf8/data/json-schema-test-suite/` (commit `b662859`). `--show-rejected` lists the patterns that only
+  StringiFor rejects.
 - `bash scripts/bench.sh run -o NEW.csv` and `bash scripts/bench.sh compare BASELINE.csv NEW.csv`: timings of the
   methods the work touches; the comparison fails when an ASCII timing is more than 5% slower than the baseline in
   `scripts/utf8/baselines/` (re-measure a failing timing before calling it a regression).

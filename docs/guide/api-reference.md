@@ -200,7 +200,7 @@ call write_lines(unit, lines[, form][, iostat][, iomsg])
 
 | Method of `regex` | Returns | Description |
 |--------|---------|-------------|
-| `compile(pattern[, flags][, iostat][, iomsg][, category])` | (subroutine) | Compile a pattern; flags `i`, `m`, `s`; the error position in `iostat`; `category` is `RE_OK`, `RE_SYNTAX` or `RE_LIMIT` |
+| `compile(pattern[, flags][, iostat][, iomsg][, category][, dialect])` | (subroutine) | Compile a pattern; flags `i`, `m`, `s`; the error position in `iostat`; `category` is `RE_OK`, `RE_SYNTAX` or `RE_LIMIT`; `dialect` is `RE_PYTHON` (default) or `RE_ECMASCRIPT` |
 | `test(subject[, start])` | `logical` | True if there is a match from the byte `start`; faster than `search`, no groups |
 | `search(subject[, start])` | `regex_match` | Leftmost match from the byte `start` |
 | `match(subject[, start])` | `regex_match` | Match starting at `start` |
