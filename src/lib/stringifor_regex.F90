@@ -19,11 +19,16 @@ private
 public :: regex
 public :: regex_match
 public :: string ! the type of the texts the regexes return
+public :: RE_OK, RE_SYNTAX, RE_LIMIT
 public :: re_findall
 public :: re_fullmatch
 public :: re_search
 public :: re_split
 public :: re_sub
+
+integer, parameter :: RE_OK = 0     !< Category of compile: the pattern is compiled.
+integer, parameter :: RE_SYNTAX = 1 !< Category of compile: the pattern is malformed, or uses what is not supported.
+integer, parameter :: RE_LIMIT = 2  !< Category of compile: the pattern is above a limit of the engine.
 
 integer, parameter :: MAX_PROGRAM = 100000 !< Largest program, in instructions.
 integer, parameter :: MAX_DEPTH = 200      !< Deepest nesting of groups.
@@ -181,18 +186,20 @@ type :: parser
   integer,      allocatable              :: arg2(:)       !< Second arguments.
   integer,      allocatable              :: arg3(:)       !< Third arguments.
   integer                                :: error = 0     !< Position of the first error, 0 if none.
+  integer                                :: category = RE_OK !< Category of the first error.
   character(len=:), allocatable          :: message       !< Message of the first error.
 endtype parser
 
 contains
   ! public methods of regex
-  subroutine compile(self, pattern, flags, iostat, iomsg)
+  subroutine compile(self, pattern, flags, iostat, iomsg, category)
   !< Compile a pattern.
   !<
   !< `flags` holds the letters of the flags: `i` (ASCII case ignored), `m` (multiline: `^` and `$` at the line ends), `s`
   !< (the dot matches LF too); they can also start the pattern, as `(?im)`. On a malformed pattern `iostat` is the byte
   !< position of the error and `iomsg` says what it is, and the regex is left not compiled; without `iostat` the program
-  !< stops with that message.
+  !< stops with that message. `category` tells the malformed patterns (`RE_SYNTAX`) from those above a limit (`RE_LIMIT`)
+  !< without reading the message; it is `RE_OK` if there is no error.
   !<
   !<```fortran
   !< type(regex) :: re
@@ -214,11 +221,39 @@ contains
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
+  !<
+  !<```fortran
+  !< type(regex) :: re
+  !< integer     :: iostat
+  !< integer     :: category
+  !< logical     :: test_passed(9)
+  !< call re%compile('a+', iostat=iostat, category=category)
+  !< test_passed(1) = category==RE_OK
+  !< call re%compile(repeat('(', 300)//repeat(')', 300), iostat=iostat, category=category)
+  !< test_passed(2) = category==RE_LIMIT
+  !< call re%compile('a{1001}', iostat=iostat, category=category)
+  !< test_passed(3) = category==RE_LIMIT
+  !< call re%compile('(a{1000}){1000}', iostat=iostat, category=category)
+  !< test_passed(4) = category==RE_LIMIT
+  !< call re%compile(repeat('()', 1001), iostat=iostat, category=category)
+  !< test_passed(5) = category==RE_LIMIT
+  !< call re%compile('(', iostat=iostat, category=category)
+  !< test_passed(6) = category==RE_SYNTAX
+  !< call re%compile('[', iostat=iostat, category=category)
+  !< test_passed(7) = category==RE_SYNTAX
+  !< call re%compile(char(92)//'q', iostat=iostat, category=category)
+  !< test_passed(8) = category==RE_SYNTAX
+  !< call re%compile('x{2,1}', iostat=iostat, category=category)
+  !< test_passed(9) = category==RE_SYNTAX
+  !< print '(L1)', all(test_passed)
+  !<```
+  !=> T <<<
   class(regex),     intent(in out)           :: self    !< The regex.
   character(len=*), intent(in)               :: pattern !< The pattern.
   character(len=*), intent(in),     optional :: flags   !< Flags: letters i, m, s.
   integer,          intent(out),    optional :: iostat  !< Byte position of the error, 0 if none.
   character(len=*), intent(inout),  optional :: iomsg   !< Message of the error.
+  integer,          intent(out),    optional :: category !< Category of the error: RE_OK, RE_SYNTAX or RE_LIMIT.
   type(parser)                               :: p       !< Parser.
   integer                                    :: root    !< Root of the tree.
   integer                                    :: i       !< Counter.
@@ -243,6 +278,7 @@ contains
     call emit(p, OP_SAVE, 1)
     call emit(p, OP_MATCH)
   endif
+  if (present(category)) category = p%category
   if (present(iostat)) then
     iostat = p%error
     if (present(iomsg) .and. p%error /= 0) iomsg = p%message
@@ -1704,13 +1740,16 @@ contains
 
 
   ! parser
-  pure subroutine fail(p, pos, message)
+  pure subroutine fail(p, pos, message, category)
   !< Record the first error.
   type(parser),     intent(inout) :: p       !< Parser.
   integer,          intent(in)    :: pos     !< Byte position of the error.
   character(len=*), intent(in)    :: message !< What is wrong.
+  integer,          intent(in), optional :: category !< Category, default RE_SYNTAX.
 
   if (p%error /= 0) return
+  p%category = RE_SYNTAX
+  if (present(category)) p%category = category
   p%error = max(1, pos)
   p%message = message
   endsubroutine fail
@@ -1880,7 +1919,7 @@ contains
     return
   endif
   if (lo > MAX_REPEAT .or. hi > MAX_REPEAT) then
-    call fail(p, start, 'repeat count above 1000')
+    call fail(p, start, 'repeat count above 1000', RE_LIMIT)
     return
   endif
   p%ip = after
@@ -1982,7 +2021,7 @@ contains
   case ('(')
     open = p%ip
     if (depth >= MAX_DEPTH) then
-      call fail(p, open, 'groups nested too deep')
+      call fail(p, open, 'groups nested too deep', RE_LIMIT)
       return
     endif
     group = -1
@@ -2057,7 +2096,7 @@ contains
 
   group = 0
   if (p%ngroups >= MAX_GROUPS) then
-    call fail(p, pos, 'more than 1000 groups')
+    call fail(p, pos, 'more than 1000 groups', RE_LIMIT)
     return
   endif
   if (len(name) > 0) then
@@ -2500,7 +2539,7 @@ contains
 
   if (p%error /= 0) return
   if (p%npc >= MAX_PROGRAM) then
-    call fail(p, 1, 'pattern too large: more than 100000 instructions')
+    call fail(p, 1, 'pattern too large: more than 100000 instructions', RE_LIMIT)
     return
   endif
   if (p%npc == size(p%op)) then

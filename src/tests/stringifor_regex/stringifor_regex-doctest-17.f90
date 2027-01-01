@@ -1,6 +1,6 @@
 program volatile_doctest
 use stringifor_regex
- type(string) :: s
- s = re_sub('x=1, y=22', '(\w)=(\d+)', '\2=\1')
- print '(L1)', s=='1=x, 22=y'
+ type(string), allocatable :: fields(:)
+ fields = re_split('a1b22c', '\d+')
+ print '(L1)', size(fields)==3.and.fields(2)=='b'
 endprogram volatile_doctest

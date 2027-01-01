@@ -18,7 +18,7 @@ Python would find first, and on the syntax it supports it gives the same results
 
 ## Compiling
 
-`call re%compile(pattern[, flags][, iostat][, iomsg])` parses and compiles the pattern. `flags` holds letters:
+`call re%compile(pattern[, flags][, iostat][, iomsg][, category])` parses and compiles the pattern. `flags` holds letters:
 
 | Flag | Meaning |
 |---|---|
@@ -38,6 +38,14 @@ is valid, it just looks for the letter `d`, and no error tells you. Compile with
 :::
 
 <<< @/examples/snippets/regex_tour-errors.f90
+
+`category` says what kind of error it is, so that a program can react without reading the message:
+
+| Constant | Meaning |
+|---|---|
+| `RE_OK` | no error |
+| `RE_SYNTAX` | the pattern is malformed, or uses something that is not supported |
+| `RE_LIMIT` | the pattern is well formed but above one of the limits below |
 
 Limits, beyond which the pattern is a compile error and never a crash: groups nested 200 deep, counts `{m,n}` up to
 1000, 1000 capturing groups, a compiled program of 100000 instructions (`(a{1000}){1000}` is too large).

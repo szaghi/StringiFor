@@ -9,7 +9,7 @@ use stringifor_string_t, only : adjustl, adjustr, count, index, len_trim, repeat
                                 string, strjoin, strless, strless_natural, strless_nocase, strsort, strsort_less
 use stringifor_string_t, only : shortest
 use stringifor_encodings, only : bom_encoding, bom_length, canonical_encoding, to_utf8
-use stringifor_regex, only : regex, regex_match, re_findall, re_fullmatch, re_search, re_split, re_sub
+use stringifor_regex, only : RE_LIMIT, RE_OK, RE_SYNTAX, regex, regex_match, re_findall, re_fullmatch, re_search, re_split, re_sub
 
 implicit none
 private
@@ -25,6 +25,7 @@ public :: strjoin
 public :: strless, strless_natural, strless_nocase
 public :: strsort, strsort_less
 public :: regex, regex_match
+public :: RE_LIMIT, RE_OK, RE_SYNTAX
 public :: re_findall, re_fullmatch, re_search, re_split, re_sub
 public :: string
 ! expose StingiFor overloaded builtins and operators
