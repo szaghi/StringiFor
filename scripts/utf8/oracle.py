@@ -1954,16 +1954,30 @@ ECMA_ATOMS = [
     b"[^\\n]",
     b"[A-Z]",
     b"^",
+    b"$",
+    b"$",
     b"\\b",
+    b"\\B",
+    b".",
+    b"\\s",
+    b"\\S",
+    b"[\\s]",
+    b"[^\\s]",
+    b"[\\S_]",
+    b"\\u2028",
 ]
 ECMA_QUANTIFIERS = [b"*", b"+", b"?", b"{2}", b"{1,}", b"{0,1}", b"{1,3}", b"{0}"]
-ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS
-ECMA_FLAGS = [b"m"]
+ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
+    b"\n",
+    b"\r",
+    *(chr(code).encode() for code in (0x2028, 0x2029, 0x85, 0xA0, 0xFEFF, 0x3000)),
+]
+ECMA_FLAGS = [b"m", b"s"]
 ECMA_MALFORMED = [b"(", b")", b"[", b"*", b"a{2,1}", b"\\q"]
 ECMA_REPEAT_GROUPS = False  # the groups in repetitions differ from Python's (step 2.4)
 ECMA_CALLS = 8000  # random calls
 ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
-ECMA_SCHEMA_AGREE = 46  # of the 69 cases of the JSON Schema test suite
+ECMA_SCHEMA_AGREE = 58  # of the 69 cases of the JSON Schema test suite
 ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"a|ab", b"", b"ab"),
     (b"(a+)(b*)", b"", b"aaab"),
@@ -1971,6 +1985,14 @@ ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"x*", b"", b"abxd"),
     (b"(a)|b", b"", b"b"),
     (b"a{2,3}?", b"", b"aaaa"),
+    (b"^a$", b"", b"a\n"),
+    (b"^a$", b"m", b"a\r\n"),
+    (b"^b", b"m", "a\u2029b".encode()),
+    (b"a$", b"m", "a\u2028b".encode()),
+    (b"\\B", b"", b""),
+    *((b"^\\s$", b"", chr(code).encode()) for code in range(0x3001) if chr(code).isspace()),
+    (b"^\\s$", b"", "\ufeff".encode()),
+    (b"^\\s$", b"", "\u180e".encode()),
 ]
 
 

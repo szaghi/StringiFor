@@ -63,6 +63,16 @@ Limits, beyond which the pattern is a compile error and never a crash: groups ne
 call re%compile('^[a-z]+$', dialect=RE_ECMASCRIPT)
 ```
 
+The differences from the Python dialect:
+
+| | `RE_PYTHON` | `RE_ECMASCRIPT` |
+|---|---|---|
+| `$` | end of the subject, or before a line feed ending it | end of the subject only |
+| `^`, `$` with `m` | lines end with a line feed | lines end with LF, CR, U+2028 or U+2029 |
+| `.` | any character but LF | any character but LF, CR, U+2028 and U+2029 (any with `s`) |
+| `\s` | `[ \t\n\r\f\v]` | the same, U+00A0, U+FEFF, U+2028, U+2029 and the other Unicode spaces (category Zs) |
+| `\B` in an empty subject | does not match | matches |
+
 The ECMAScript dialect is checked against Node.js on random patterns and subjects (`bash scripts/oracle.sh regex-ecma`).
 Only the meaning of the pattern changes: `finditer`, `findall`, `split` and `sub` go from a match to the next one, and
 read their templates, in the same way in the two dialects. The module procedures `re_search` and friends compile the

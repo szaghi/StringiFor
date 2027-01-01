@@ -1,16 +1,15 @@
 program volatile_doctest
 use stringifor_regex
- type(regex)  :: re
- type(string) :: s
- integer      :: n
- logical      :: test_passed(3)
- call re%compile('(?P<y>\d{4})-(?P<m>\d\d)-(?P<d>\d\d)')
- s = re%sub('\g<d>/\g<m>/\g<y>', 'from 2026-10-30 to 2026-11-02', nsub=n)
- test_passed(1) = s=='from 30/10/2026 to 02/11/2026'.and.n==2
- call re%compile('\s+')
- s = re%sub(' ', '  too   many spaces ', count=2)
- test_passed(2) = s==' too many spaces '
- s = re%sub('\q', 'a b', iostat=n)
- test_passed(3) = n==1.and.s=='a b'
+ type(regex)               :: re
+ type(string), allocatable :: p(:)
+ logical                   :: test_passed(3)
+ call re%compile('\s*[,;]\s*')
+ p = re%split('a , b;c ;  d')
+ test_passed(1) = size(p)==4.and.p(4)=='d'
+ p = re%split('a , b;c ;  d', maxsplit=1)
+ test_passed(2) = size(p)==2.and.p(2)=='b;c ;  d'
+ call re%compile('([,;])')
+ p = re%split('a,b;c')
+ test_passed(3) = size(p)==5.and.p(2)==','.and.p(4)==';'
  print '(L1)', all(test_passed)
 endprogram volatile_doctest

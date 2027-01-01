@@ -1,15 +1,12 @@
 program volatile_doctest
 use stringifor_regex
- type(regex)       :: re
- type(regex_match) :: m
- logical           :: test_passed(4)
- call re%compile('(?P<key>\w+)\s*=\s*(?P<value>\w*)')
- m = re%search('# x = 1, y=two')
- test_passed(1) = m%found.and.all(m%span(0) == [3, 7])
- test_passed(2) = m%group('key')=='x'.and.m%group(2)=='1'
- m = re%search('# x = 1, y=two', start=8)
- test_passed(3) = m%group(0)=='y=two'
- m = re%search('nothing here')
- test_passed(4) = .not.m%found
+ type(regex) :: re
+ logical     :: test_passed(4)
+ call re%compile('(\w+)@(\w+)')
+ test_passed(1) = re%test('write to ann@example')
+ test_passed(2) = .not.re%test('write to ann')
+ test_passed(3) = .not.re%test('ann@example', start=5)
+ call re%compile('(a|)*b')
+ test_passed(4) = re%test('aab').and..not.re%test('aac')
  print '(L1)', all(test_passed)
 endprogram volatile_doctest

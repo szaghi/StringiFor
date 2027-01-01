@@ -55,6 +55,7 @@ integer, parameter :: OP_ASSERT = 9 !< Continue if the assertion arg1 holds at t
 integer, parameter :: OP_MARK = 10  !< Save the position into the register arg1 (start of a loop iteration).
 integer, parameter :: OP_CHECK = 11 !< Continue at arg2 if the iteration was empty (register arg1 = position), else at arg3.
 integer, parameter :: OP_MATCH = 12 !< A match.
+integer, parameter :: OP_ANYLT = 13 !< Match any unit but the line terminators of ECMAScript.
 
 ! assertions
 integer, parameter :: AS_BOT = 1    !< \A, and ^ without m: start of the subject.
@@ -63,7 +64,11 @@ integer, parameter :: AS_MBOL = 3   !< ^ with m: start of a line.
 integer, parameter :: AS_EOL = 4    !< $ without m: end of the subject, or before a LF ending it.
 integer, parameter :: AS_MEOL = 5   !< $ with m: end of a line.
 integer, parameter :: AS_WORDB = 6  !< \b: a word boundary (ASCII word characters).
-integer, parameter :: AS_NWORDB = 7 !< \B: not a word boundary.
+integer, parameter :: AS_NWORDB = 7 !< \B: not a word boundary, false in an empty subject.
+! of the ECMAScript dialect, whose line terminators are LF, CR, U+2028 and U+2029
+integer, parameter :: AS_EMBOL = 8  !< ^ with m: start of a line.
+integer, parameter :: AS_EMEOL = 9  !< $ with m: end of a line.
+integer, parameter :: AS_ENWORDB = 10 !< \B: not a word boundary.
 
 ! nodes of the syntax tree
 integer, parameter :: N_EMPTY = 1  !< Nothing.
@@ -252,6 +257,25 @@ contains
   !< test_passed(8) = category==RE_SYNTAX
   !< call re%compile('x{2,1}', iostat=iostat, category=category)
   !< test_passed(9) = category==RE_SYNTAX
+  !< print '(L1)', all(test_passed)
+  !<```
+  !=> T <<<
+  !<
+  !<```fortran
+  !< type(regex) :: re
+  !< logical     :: test_passed(6)
+  !< call re%compile('^abc$')
+  !< test_passed(1) = re%test('abc'//new_line('a'))
+  !< call re%compile('^abc$', dialect=RE_ECMASCRIPT)
+  !< test_passed(2) = .not.re%test('abc'//new_line('a')).and.re%test('abc')
+  !< call re%compile('^abc$', flags='m', dialect=RE_ECMASCRIPT)
+  !< test_passed(3) = re%test('abc'//char(13)//new_line('a')) ! CR is a line terminator
+  !< call re%compile('^.$', dialect=RE_ECMASCRIPT)
+  !< test_passed(4) = .not.re%test(char(13)).and.re%test('x')
+  !< call re%compile('^'//char(92)//'s$', dialect=RE_ECMASCRIPT)
+  !< test_passed(5) = re%test(char(194)//char(160)) ! U+00A0, no-break space
+  !< call re%compile('^'//char(92)//'s$')
+  !< test_passed(6) = .not.re%test(char(194)//char(160))
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
@@ -1044,6 +1068,8 @@ contains
         ok = i <= n .and. fold(code) == self%arg1(pc)
       case (OP_ANY)
         ok = i <= n .and. code /= 10
+      case (OP_ANYLT)
+        ok = i <= n .and. code /= 10 .and. code /= 13 .and. code /= 8232 .and. code /= 8233
       case (OP_ANYNL)
         ok = i <= n
       case (OP_CLASS)
@@ -1152,13 +1178,29 @@ contains
   case (AS_MEOL)
     holds = pos == n + 1
     if (.not.holds) holds = subject(pos:pos) == achar(10)
-  case (AS_WORDB, AS_NWORDB) ! neither holds in an empty subject, as in Python
+  case (AS_WORDB, AS_NWORDB, AS_ENWORDB) ! \b and, in Python, \B do not hold in an empty subject
     holds = is_word(subject, pos - 1) .neqv. is_word(subject, pos)
-    if (kind == AS_NWORDB) holds = .not.holds .and. n > 0
+    if (kind /= AS_WORDB) holds = .not.holds .and. (n > 0 .or. kind == AS_ENWORDB)
+  case (AS_EMBOL)
+    holds = pos == 1
+    if (.not.holds) holds = subject(pos-1:pos-1) == achar(10) .or. subject(pos-1:pos-1) == achar(13)
+    if (.not.holds .and. pos > 3) holds = is_line_separator(subject(pos-3:pos-1))
+  case (AS_EMEOL)
+    holds = pos == n + 1
+    if (.not.holds) holds = subject(pos:pos) == achar(10) .or. subject(pos:pos) == achar(13)
+    if (.not.holds .and. pos < n - 1) holds = is_line_separator(subject(pos:pos+2))
   case default
     holds = .false.
   endselect
   endfunction assertion
+
+  pure function is_line_separator(bytes) result(separator)
+  !< Return true if the bytes are U+2028 or U+2029 (E2 80 A8, E2 80 A9).
+  character(len=3), intent(in) :: bytes     !< Three bytes of the subject.
+  logical                      :: separator !< True if a separator.
+
+  separator = bytes(1:2) == char(226)//char(128) .and. (bytes(3:3) == char(168) .or. bytes(3:3) == char(169))
+  endfunction is_line_separator
 
   pure function is_word(subject, pos) result(word)
   !< Return true if the byte at pos is an ASCII word character, letter, digit or underscore (false outside).
@@ -2083,10 +2125,14 @@ contains
     call new_node(p, node, N_ANY)
     p%ip = p%ip + 1
   case ('^')
-    call new_node(p, node, N_ASSERT, merge(AS_MBOL, AS_BOT, p%multiline))
+    call new_node(p, node, N_ASSERT, merge(merge(AS_EMBOL, AS_MBOL, p%ecma), AS_BOT, p%multiline))
     p%ip = p%ip + 1
   case ('$')
-    call new_node(p, node, N_ASSERT, merge(AS_MEOL, AS_EOL, p%multiline))
+    if (p%ecma) then
+      call new_node(p, node, N_ASSERT, merge(AS_EMEOL, AS_EOT, p%multiline))
+    else
+      call new_node(p, node, N_ASSERT, merge(AS_MEOL, AS_EOL, p%multiline))
+    endif
     p%ip = p%ip + 1
   case (BACKSLASH)
     call parse_escape(p, node)
@@ -2178,7 +2224,7 @@ contains
     call new_node(p, node, N_ASSERT, AS_WORDB)
     p%ip = p%ip + 2
   case ('B')
-    call new_node(p, node, N_ASSERT, AS_NWORDB)
+    call new_node(p, node, N_ASSERT, merge(AS_ENWORDB, AS_NWORDB, p%ecma))
     p%ip = p%ip + 2
   case ('A')
     call new_node(p, node, N_ASSERT, AS_BOT)
@@ -2345,6 +2391,16 @@ contains
   case ('s', 'S')
     call add_range(p, 9_I4P, 13_I4P)
     call add_range(p, 32_I4P, 32_I4P)
+    if (p%ecma) then ! the space separators (Zs), the line terminators and U+FEFF; not U+0085
+      call add_range(p, 160_I4P, 160_I4P)
+      call add_range(p, 5760_I4P, 5760_I4P)
+      call add_range(p, 8192_I4P, 8202_I4P)
+      call add_range(p, 8232_I4P, 8233_I4P)
+      call add_range(p, 8239_I4P, 8239_I4P)
+      call add_range(p, 8287_I4P, 8287_I4P)
+      call add_range(p, 12288_I4P, 12288_I4P)
+      call add_range(p, 65279_I4P, 65279_I4P)
+    endif
   endselect
   endsubroutine add_escape_class
 
@@ -2635,7 +2691,7 @@ contains
       call emit(p, OP_CHAR, p%val1(node))
     endif
   case (N_ANY)
-    call emit(p, merge(OP_ANYNL, OP_ANY, p%dotall))
+    call emit(p, merge(OP_ANYNL, merge(OP_ANYLT, OP_ANY, p%ecma), p%dotall))
   case (N_CLASS)
     call emit(p, OP_CLASS, p%val1(node))
   case (N_ASSERT)

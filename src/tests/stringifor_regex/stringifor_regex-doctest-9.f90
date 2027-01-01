@@ -1,15 +1,15 @@
 program volatile_doctest
 use stringifor_regex
  type(regex)               :: re
- type(string), allocatable :: p(:)
+ type(string), allocatable :: t(:)
  logical                   :: test_passed(3)
- call re%compile('\s*[,;]\s*')
- p = re%split('a , b;c ;  d')
- test_passed(1) = size(p)==4.and.p(4)=='d'
- p = re%split('a , b;c ;  d', maxsplit=1)
- test_passed(2) = size(p)==2.and.p(2)=='b;c ;  d'
- call re%compile('([,;])')
- p = re%split('a,b;c')
- test_passed(3) = size(p)==5.and.p(2)==','.and.p(4)==';'
+ call re%compile('-?\d+(?:\.\d+)?')
+ t = re%findall('x=1.5, y=-2, z=30')
+ test_passed(1) = size(t)==3.and.t(2)=='-2'
+ call re%compile('(\w+)=')
+ t = re%findall('x=1.5, y=-2')
+ test_passed(2) = size(t)==2.and.t(1)=='x'.and.t(2)=='y'
+ t = re%findall('x=1.5, y=-2', group=0)
+ test_passed(3) = t(2)=='y='
  print '(L1)', all(test_passed)
 endprogram volatile_doctest
