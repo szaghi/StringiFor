@@ -6,17 +6,21 @@
 !< if one search of 10**5 bytes takes more than 2 seconds. Then compares a class of 600 disjoint ranges with one of 6
 !< (issue #56, step 1.1): the ranges are searched by bisection, so it may cost at most 2 times as much per byte.
 !< The patterns with lookaheads are of step 5.1: each lookahead costs one more pass over the subject.
+!< The patterns end with a set, not with a letter: a search without the letter that every match needs would not run the VM.
+!< Then the start optimisations (issue #57), on 10**5 bytes that do not match, each with its largest time.
 !< Last, `test`, which does not track the groups, must be faster than `search` (step 1.2).
 program regex_scaling
 use, intrinsic :: iso_fortran_env, only : int64, output_unit, real64
 use stringifor, only : from_codepoints, RE_ECMASCRIPT, regex, regex_match, string
 implicit none
 character(len=1),  parameter :: BS = achar(92) !< Backslash (nvfortran reads backslash escapes in literals).
-character(len=12), parameter :: PATTERNS(5) = [character(len=12) :: '(a*)*b', '(a|aa)*c', '(a+a+)+b', '(a|a)*b', &
-                                                '('//BS//'w+'//BS//'s?)*!x'] !< Exponential for a backtracking engine.
-character(len=24), parameter :: ECMA_PATTERNS(10) = [character(len=24) :: '(a*)*b', '(?:(a)|b)*c', '(a|)*b', '(a?)*?b', &
-                                                      '(?:a|())*b', '(((a*)*)*)*b', '^(?=.*b)(?=.*c)(a*)*$', &
-                                                      '(?:a(?=.*b))*c', '(?=(a*)*b)', '(?:a(?=.*!(?!b)))*c'] !< For ECMAScript.
+character(len=16), parameter :: PATTERNS(5) = [character(len=16) :: '(a*)*[bc]', '(a|aa)*[bc]', '(a+a+)+[bc]', '(a|a)*[bc]', &
+                                                '('//BS//'w+'//BS//'s?)*[!][xy]'] !< Exponential for a backtracking engine.
+character(len=24), parameter :: ECMA_PATTERNS(10) = [character(len=24) :: '(a*)*[bc]', '(?:(a)|b)*[cd]', '(a|)*[bc]', '(a?)*?[bc]', &
+                                                      '(?:a|())*[bc]', '(((a*)*)*)*[bc]', '^(?=.*b)(?=.*c)(a*)*$', &
+                                                      '(?:a(?=.*b))*[cd]', '(?=(a*)*b)', '(?:a(?=.*!(?!b)))*[cd]'] !< For ECMAScript.
+character(len=16), parameter :: START_PATTERNS(2) = [character(len=16) :: '^[b-z]+$', '^(?:a|b)$|^c$'] !< Start optimisations.
+real(real64),      parameter :: START_LIMITS(2) = [1._real64, 1._real64] !< Largest times (microseconds).
 integer,           parameter :: SIZES(3) = [1000, 10000, 100000]
 real(real64)                 :: per_byte(3) !< Time per byte (ns) for each size.
 real(real64)                 :: seconds     !< Time of one search.
@@ -67,11 +71,19 @@ if (yes_no >= searched) then
   write(output_unit, '(a)') 'regex_scaling: test is not faster than search'
   status = 1
 endif
+do k = 1, size(START_PATTERNS)
+  searched = best_time(trim(START_PATTERNS(k)), SIZES(3), by_test=.true.) * 1.e6_real64
+  write(output_unit, '(a,",",i0,",",f10.3)') trim(START_PATTERNS(k))//' (us)', SIZES(3), searched
+  if (searched > START_LIMITS(k)) then
+    write(output_unit, '(a)') 'regex_scaling: '//trim(START_PATTERNS(k))//' reads more than it needs'
+    status = 1
+  endif
+enddo
 if (status /= 0) error stop 1
 
 contains
   function ranges_class(n) result(pattern)
-  !< Return the pattern `[...]+b`, a class of n disjoint ranges: the letter a, then every other ideograph from U+4E00.
+  !< Return the pattern `[...]+[bc]`, a class of n disjoint ranges: the letter a, then every other ideograph from U+4E00.
   integer, intent(in)           :: n       !< Ranges.
   character(len=:), allocatable :: pattern !< Pattern.
   integer                       :: i       !< Counter.
@@ -82,7 +94,7 @@ contains
     unit = from_codepoints([19968 + 2 * i])
     pattern = pattern//unit%chars()
   enddo
-  pattern = pattern//']+b'
+  pattern = pattern//']+[bc]'
   endfunction ranges_class
 
   function best_time(pattern, n, by_test, dialect) result(best)

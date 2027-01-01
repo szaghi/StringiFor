@@ -113,6 +113,7 @@ type :: regex
   integer                   :: ngroups = 0        !< Number of capturing groups.
   integer                   :: nregs = 0          !< Number of loop registers.
   integer                   :: nlooks = 0         !< Number of lookaheads.
+  logical                   :: at_start = .false. !< True if a match can only start at the first byte of the subject.
   integer                   :: nstack = 0         !< Size of the stack [[add_thread]] needs.
   integer,      allocatable :: op(:)              !< Instructions.
   integer,      allocatable :: arg1(:)            !< First argument of the instructions.
@@ -416,6 +417,7 @@ contains
   do i = 1, p%ngroups
     if (allocated(p%names(i)%raw)) self%names(i)%raw = p%names(i)%raw
   enddo
+  call find_start(self)
   self%compiled = .true.
   endsubroutine compile
 
@@ -1026,6 +1028,50 @@ contains
   endfunction groups
 
   ! private procedures
+  pure subroutine find_start(self)
+  !< Find what the program tells about the start of its matches, for [[run_vm]]: whether every path to an instruction that
+  !< consumes a unit, or to the match, passes the assertion AS_BOT.
+  type(regex), intent(inout) :: self     !< The regex, its program set.
+  logical                    :: seen(size(self%op)) !< Instructions visited.
+  integer                    :: stack(2 * size(self%op) + 1) !< Instructions to visit.
+  integer                    :: sp       !< Stack pointer.
+  integer                    :: q        !< Instruction.
+
+  self%at_start = .false.
+  seen = .false.
+  stack(1) = 1
+  sp = 1
+  do while (sp > 0)
+    q = stack(sp)
+    sp = sp - 1
+    if (seen(q)) cycle
+    seen(q) = .true.
+    select case (self%op(q))
+    case (OP_JMP)
+      sp = sp + 1
+      stack(sp) = self%arg1(q)
+    case (OP_SPLIT)
+      stack(sp+1) = self%arg1(q)
+      stack(sp+2) = self%arg2(q)
+      sp = sp + 2
+    case (OP_CHECK)
+      stack(sp+1) = self%arg2(q)
+      stack(sp+2) = self%arg3(q)
+      sp = sp + 2
+    case (OP_ASSERT)
+      if (self%arg1(q) == AS_BOT) cycle
+      sp = sp + 1
+      stack(sp) = q + 1
+    case (OP_SAVE, OP_MARK, OP_RESET, OP_ENTER, OP_LEAVE, OP_LOOK)
+      sp = sp + 1
+      stack(sp) = q + 1
+    case default ! it consumes a unit, or it is the match
+      return
+    endselect
+  enddo
+  self%at_start = .true.
+  endsubroutine find_start
+
   pure function name_index(self, name) result(n)
   !< Return the number of the group named `name` in a match, -1 if there is none.
   type(regex_match), intent(in) :: self !< The match.
@@ -1263,6 +1309,7 @@ contains
   integer,          intent(in)           :: entry    !< First instruction: 1, or the body of a lookahead.
   integer,          intent(in)           :: nlook    !< Positions of looks: len(subject) + 1, 1 if there are no lookaheads.
   integer(I1P),     intent(in)           :: looks(nlook, *) !< 1 where each lookahead holds, see [[find_looks]].
+  logical                                :: one_start !< Only the first position can start a match.
   integer                                :: first    !< First byte of the search.
   integer                                :: n        !< Length of the subject.
   integer                                :: m        !< Size of the program.
@@ -1292,6 +1339,11 @@ contains
   n = len(subject)
   first = 1 ; if (present(start)) first = max(1, start)
   if (first > n + 1) return
+  one_start = anchored
+  if (.not.anchored .and. self%at_start) then
+    if (first > 1) return
+    one_start = .true.
+  endif
   m = size(self%op)
   nslots = 2 * (self%ngroups + 1) + self%nlooks
   skipped = merge(0, nslots, captures)
@@ -1307,7 +1359,7 @@ contains
   nxt = 2
   i = first
   do
-    if (.not.matched .and. (.not.anchored .or. i == first)) then
+    if (.not.matched .and. (.not.one_start .or. i == first)) then
       caps = 0
       call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(:, cur), list_cap(:, :, cur), &
                       cn, cgen, entry, i, nlook, looks)
@@ -1322,7 +1374,7 @@ contains
       endif
     endif
     if (cn == 0) then ! no thread alive: stop, or try the next start
-      if (matched .or. anchored .or. i > n) exit
+      if (matched .or. one_start .or. i > n) exit
       i = i + len_unit
       cgen = cgen + 1 ! a new list: the instructions marked at the previous position are free again
       cycle

@@ -269,9 +269,12 @@ On the supported syntax the results are those of Python's `re` with `re.ASCII`, 
 ## Performance
 
 The time is linear in the subject: `scripts/utf8/src/regex_scaling.f90` searches patterns that are exponential for a
-backtracking engine, as `(a*)*b` and `(a|aa)*c`, in both dialects, in up to 10⁵ bytes they do not match, and the time per byte stays
+backtracking engine, as `(a*)*[bc]` and `(a|aa)*[bc]`, in both dialects, in up to 10⁵ bytes they do not match, and the time per byte stays
 constant (30 to 90 ns per byte on a desktop CPU). A backtracking engine does not finish them. The patterns with lookaheads
-are linear too, as `(?:a(?=.*b))*c` (25 ns per byte); a short lookahead costs about 12 ns per byte of the subject.
+are linear too, as `(?:a(?=.*b))*[cd]` (25 ns per byte); a short lookahead costs about 12 ns per byte of the subject.
+
+Before it runs, a search looks for reasons to do less. A pattern that starts with `^` (without `m`) is tried at the start of the
+subject only: a validation as `^[a-z]+$` ends at the first character that is wrong, however long the subject is.
 
 This is the time of one search. `finditer` and the methods built on it make a search for each match, and a search may
 read up to the end of the subject before it knows its match, so with many matches the total can be quadratic.
