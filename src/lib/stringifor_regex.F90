@@ -12,6 +12,7 @@ module stringifor_regex
 use, intrinsic :: iso_fortran_env, only : error_unit
 use penf, only : I4P
 use stringifor_string_t, only : CK, string
+use stringifor_unicode_tables, only : GC_RADIX, GENERAL_CATEGORY_MASKS, GENERAL_CATEGORY_NAMES, GENERAL_CATEGORY_RUNS
 use stringifor_utf8, only : utf8_decode
 
 implicit none
@@ -38,6 +39,7 @@ integer, parameter :: MAX_PROGRAM = 100000 !< Largest program, in instructions.
 integer, parameter :: MAX_DEPTH = 200      !< Deepest nesting of groups.
 integer, parameter :: MAX_REPEAT = 1000    !< Largest count of a {m,n} quantifier.
 integer, parameter :: MAX_GROUPS = 1000    !< Most capturing groups.
+integer, parameter :: MAX_RANGES = 2000000 !< Most ranges of all the classes.
 integer, parameter :: MAX_CODE = 1114111   !< Largest code of a unit (U+10FFFF).
 integer, parameter :: BYTE_BASE = 56320    !< Code of the ill-formed byte b: BYTE_BASE + b (U+DC00 + b).
 character(len=1), parameter :: BACKSLASH = achar(92) !< Backslash (nvfortran reads backslash escapes in literals).
@@ -289,7 +291,7 @@ contains
   !< type(regex_match) :: m
   !< integer           :: category
   !< integer           :: iostat
-  !< logical           :: test_passed(6)
+  !< logical           :: test_passed(8)
   !< call re%compile('(?:(a)|b)*')
   !< m = re%search('ab')
   !< test_passed(1) = all(m%span(1)==[1, 1])
@@ -305,6 +307,10 @@ contains
   !< test_passed(5) = re%test('a')
   !< call re%compile('[]', dialect=RE_ECMASCRIPT)
   !< test_passed(6) = .not.re%test('a')
+  !< call re%compile('^'//char(92)//'p{Lu}'//char(92)//'P{Lu}$', dialect=RE_ECMASCRIPT)
+  !< test_passed(7) = re%test(char(195)//char(137)//'1').and..not.re%test(char(195)//char(169)//'1') ! U+00C9, U+00E9
+  !< call re%compile(char(92)//'p{letter}', dialect=RE_ECMASCRIPT, iostat=iostat, category=category)
+  !< test_passed(8) = iostat==1.and.category==RE_SYNTAX
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
@@ -2363,6 +2369,17 @@ contains
   case ('z', 'Z')
     call new_node(p, node, N_ASSERT, AS_EOT)
     p%ip = p%ip + 2
+  case ('p', 'P')
+    if (.not.p%ecma) then
+      call fail(p, start, 'bad escape '//BACKSLASH//p%pattern(p%ip+1:p%ip+1))
+      return
+    endif
+    call new_class(p, set)
+    call add_property(p, neg)
+    if (p%error /= 0) return
+    p%class_negated(set) = neg
+    call close_class(p, set)
+    call new_node(p, node, N_CLASS, set)
   case ('d', 'D', 'w', 'W', 's', 'S')
     call new_class(p, set)
     call add_escape_class(p, p%pattern(p%ip+1:p%ip+1), neg)
@@ -2577,6 +2594,10 @@ contains
   integer(I4P), intent(in)    :: last  !< Last code.
   integer(I4P), allocatable   :: grown(:,:) !< Ranges, grown.
 
+  if (p%nranges >= MAX_RANGES) then
+    call fail(p, p%ip, 'pattern too large: more than 2000000 ranges in the character sets', RE_LIMIT)
+    return
+  endif
   if (p%nranges == size(p%ranges, dim=2)) then
     allocate(grown(2, 2 * size(p%ranges, dim=2)))
     grown(:, 1:p%nranges) = p%ranges(:, 1:p%nranges)
@@ -2619,6 +2640,85 @@ contains
   endselect
   endsubroutine add_escape_class
 
+  pure subroutine add_property(p, negated)
+  !< Parse `\p{...}` or `\P{...}` at p%ip (the backslash), move after it and add the sorted ranges of the property to the
+  !< class being built.
+  !<
+  !< The names are those of ECMAScript, letter case included: a general category or a group of them, by its short or long
+  !< name, alone or after `General_Category=` or `gc=`; `Any`, `ASCII`, `Assigned`.
+  type(parser), intent(inout)   :: p       !< Parser.
+  logical,      intent(out)     :: negated !< True for \P.
+  integer                       :: start   !< Position of the backslash.
+  integer                       :: close   !< Position of the closing brace.
+  integer                       :: equal   !< Position of the equal sign in the expression, 0 if none.
+  integer                       :: k       !< Index of a name.
+  character(len=:), allocatable :: text    !< The expression between the braces.
+
+  start = p%ip
+  negated = p%pattern(start+1:start+1) == 'P'
+  close = 0
+  if (p%pattern(start+2:min(start+2, len(p%pattern))) == '{') close = index(p%pattern(start+3:), '}')
+  if (close == 0) then
+    call fail(p, start, 'incomplete escape '//p%pattern(start:start+1)//', write '//p%pattern(start:start+1)//'{...}')
+    return
+  endif
+  close = start + 2 + close
+  text = p%pattern(start+3:close-1)
+  p%ip = close + 1
+  equal = index(text, '=')
+  select case (text(1:equal))
+  case ('')
+    select case (text)
+    case ('Any')
+      call add_range(p, 0_I4P, int(MAX_CODE, I4P))
+      return
+    case ('ASCII')
+      call add_range(p, 0_I4P, 127_I4P)
+      return
+    case ('Assigned')
+      call add_categories(p, not(GENERAL_CATEGORY_MASKS(name_position('Cn', GENERAL_CATEGORY_NAMES))))
+      return
+    endselect
+    k = name_position(text, GENERAL_CATEGORY_NAMES)
+    if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k))
+  case ('General_Category=', 'gc=')
+    k = name_position(text(equal+1:), GENERAL_CATEGORY_NAMES)
+    if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k))
+  case default
+    k = 0
+  endselect
+  if (k == 0) call fail(p, start, 'unknown Unicode property '//text)
+  endsubroutine add_property
+
+  pure subroutine add_categories(p, mask)
+  !< Add to the class being built the codepoints of the general categories whose bit is set in the mask.
+  type(parser), intent(inout) :: p     !< Parser.
+  integer(I4P), intent(in)    :: mask  !< Categories.
+  integer                     :: r     !< Counter.
+  integer(I4P)                :: first !< First codepoint of a run.
+  integer(I4P)                :: last  !< Last codepoint of a run.
+
+  do r = 1, size(GENERAL_CATEGORY_RUNS)
+    if (.not.btest(mask, mod(GENERAL_CATEGORY_RUNS(r), GC_RADIX))) cycle
+    first = GENERAL_CATEGORY_RUNS(r) / GC_RADIX
+    last = MAX_CODE
+    if (r < size(GENERAL_CATEGORY_RUNS)) last = GENERAL_CATEGORY_RUNS(r+1) / GC_RADIX - 1
+    call add_range(p, first, last)
+  enddo
+  endsubroutine add_categories
+
+  pure function name_position(name, names) result(k)
+  !< Return the position of a name in a list of names padded with blanks, 0 if it is not there.
+  character(len=*), intent(in) :: name     !< Name.
+  character(len=*), intent(in) :: names(:) !< Names.
+  integer                      :: k        !< Position.
+
+  do k = 1, size(names)
+    if (names(k) == name .and. len_trim(names(k)) == len(name)) return
+  enddo
+  k = 0
+  endfunction name_position
+
   pure subroutine add_complement(p, first)
   !< Replace the ranges of the class from the range `first` on (sorted, disjoint) with their complement in [0, MAX_CODE].
   type(parser), intent(inout) :: p     !< Parser.
@@ -2660,8 +2760,9 @@ contains
   endsubroutine close_class
 
   pure subroutine parse_class(p, node)
-  !< Parse a class `[...]`: `^` negates it, a `]` first is a literal (in ECMAScript it closes an empty class), a `-` first or last is a literal, ranges `a-z`,
-  !< escapes as outside plus `\b` (backspace), and the class escapes `\d \w \s \D \W \S`.
+  !< Parse a class `[...]`: `^` negates it, a `]` first is a literal (in ECMAScript it closes an empty class), a `-` first
+  !< or last is a literal, ranges `a-z`, escapes as outside plus `\b` (backspace), and the class escapes `\d \w \s \D \W
+  !< \S`, `\p{...} \P{...}` in ECMAScript.
   type(parser), intent(inout) :: p      !< Parser.
   integer,      intent(out)   :: node   !< The node.
   integer                     :: k      !< The class.
@@ -2750,6 +2851,15 @@ contains
     call add_escape_class(p, p%pattern(p%ip+1:p%ip+1), neg)
     if (neg) call add_complement(p, first)
     p%ip = p%ip + 2
+  case ('p', 'P')
+    if (.not.p%ecma) then
+      call fail(p, p%ip, 'bad escape '//BACKSLASH//p%pattern(p%ip+1:p%ip+1))
+      return
+    endif
+    is_set = .true.
+    first = p%nranges + 1
+    call add_property(p, neg)
+    if (neg .and. p%error == 0) call add_complement(p, first)
   case ('b')
     code = 8
     p%ip = p%ip + 2

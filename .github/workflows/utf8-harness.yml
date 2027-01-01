@@ -42,6 +42,9 @@ jobs:
     - name: Check the table lookup on every codepoint
       run: python3 -I scripts/utf8/gen_unicode_tables.py --check-driver build/utf8/gfortran/bin/check_tables
 
+    - name: Check the Unicode properties of the regular expressions on every codepoint
+      run: python3 -I scripts/utf8/gen_unicode_tables.py --check-properties build/utf8/gfortran/bin/check_properties
+
     - name: Run the oracle suites
       run: |
         bash scripts/oracle.sh numbers

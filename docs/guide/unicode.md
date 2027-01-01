@@ -309,6 +309,7 @@ downloads the files it needs, checks each one against its pinned SHA-256 and wri
 | `WIDE_RANGES` | East_Asian_Width W or F | `EastAsianWidth.txt` | [display width](#display-width) |
 | `ZERO_WIDTH_RANGES` | General_Category Mn, Me, Cf (not U+00AD), Hangul jamo medial and final | `extracted/DerivedGeneralCategory.txt` | [display width](#display-width) |
 | `WHITE_SPACE_RANGES` | White_Space | `PropList.txt` | [whitespace](#whitespace) |
+| `GENERAL_CATEGORY_RUNS`, `GENERAL_CATEGORY_NAMES`, `GENERAL_CATEGORY_MASKS` | General_Category of every codepoint, and the names of the categories and of their groups | `extracted/DerivedGeneralCategory.txt`, `PropertyValueAliases.txt` | [`\p{...}` of the regular expressions](./regex#unicode-properties) |
 | `PUNCT_SYMBOL_RANGES` | General_Category P (Pc, Pd, Ps, Pe, Pi, Pf, Po) or S (Sm, Sc, Sk, So): 9473 codepoints | `extracted/DerivedGeneralCategory.txt` | [punctuation](#punctuation-and-symbols) |
 | `CASE_FOLD_RUNS` | full case folding, status C (one character to one): 1481 foldings in 196 runs of equal offset | `CaseFolding.txt` | [case folding](#case-folding) |
 | `CASE_FOLD_FULL` | full case folding, status F (one character to 2 or 3): 104 foldings | `CaseFolding.txt` | [case folding](#case-folding) |

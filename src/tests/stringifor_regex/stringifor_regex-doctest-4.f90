@@ -4,7 +4,7 @@ use stringifor_regex
  type(regex_match) :: m
  integer           :: category
  integer           :: iostat
- logical           :: test_passed(6)
+ logical           :: test_passed(8)
  call re%compile('(?:(a)|b)*')
  m = re%search('ab')
  test_passed(1) = all(m%span(1)==[1, 1])
@@ -20,5 +20,9 @@ use stringifor_regex
  test_passed(5) = re%test('a')
  call re%compile('[]', dialect=RE_ECMASCRIPT)
  test_passed(6) = .not.re%test('a')
+ call re%compile('^'//char(92)//'p{Lu}'//char(92)//'P{Lu}$', dialect=RE_ECMASCRIPT)
+ test_passed(7) = re%test(char(195)//char(137)//'1').and..not.re%test(char(195)//char(169)//'1') ! U+00C9, U+00E9
+ call re%compile(char(92)//'p{letter}', dialect=RE_ECMASCRIPT, iostat=iostat, category=category)
+ test_passed(8) = iostat==1.and.category==RE_SYNTAX
  print '(L1)', all(test_passed)
 endprogram volatile_doctest

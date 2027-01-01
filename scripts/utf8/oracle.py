@@ -1996,6 +1996,18 @@ ECMA_ATOMS = [
     b"[.]",
     b"[[]",
     b"[a^]",
+    b"\\p{L}",
+    b"\\p{Lu}",
+    b"\\P{L}",
+    b"\\p{gc=Ll}",
+    b"\\p{C}",
+    b"\\p{Any}",
+    b"\\p{ASCII}",
+    b"[\\p{L}\\d]",
+    b"[^\\p{L}]",
+    b"[\\P{Lu}]",
+    b"[^\\P{Lu}a]",
+    b"[\\p{P}\\p{Nd}]",
 ]
 # what the flag u rejects, and a few well-formed neighbours
 ECMA_STRICT = [
@@ -2055,6 +2067,21 @@ ECMA_STRICT = [
     b"\\u{d83d}\\u{de00}",
     b"\\ud83d\\ud83d\\ude00",
     b"\\uDE00\\uD83D",
+    b"\\p",
+    b"\\p{",
+    b"\\p{}",
+    b"\\p{L",
+    b"\\pL",
+    b"\\p{letter}",
+    b"\\p{Foo}",
+    b"\\p{^L}",
+    b"\\p{General_Category=Letter}",
+    b"\\p{General_Category}",
+    b"\\p{gc=}",
+    b"\\p{=L}",
+    b"\\p{ L}",
+    b"[\\p{L}-z]",
+    b"[a-\\p{L}]",
     b"\\k<a>",
     b"(?<a>b)\\k<a>",
     b"(a)\\1",
@@ -2071,7 +2098,7 @@ ECMA_FLAGS = [b"m", b"s"]
 ECMA_MALFORMED = [b"(", b")", b"[", b"\\", b"{", b"}", b"]", b"*", b"a{2,1}", b"\\q"]
 ECMA_CALLS = 20000  # random calls
 ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
-ECMA_SCHEMA_AGREE = 62  # of the 69 cases of the JSON Schema test suite
+ECMA_SCHEMA_AGREE = 69  # of the 69 cases of the JSON Schema test suite
 ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"a|ab", b"", b"ab"),
     (b"(a+)(b*)", b"", b"aaab"),

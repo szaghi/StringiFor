@@ -6,4 +6,5 @@ ann example.org
 2: bob
 write to ann at example.org or bob at test.net
 a|b|c|
+Évora|Łódź|Αθήνα|
 error at byte 5: missing ), unterminated group opened at byte 1

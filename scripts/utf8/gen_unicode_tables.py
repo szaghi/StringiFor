@@ -7,6 +7,10 @@ Usage: gen_unicode_tables.py [--version V] [--cache DIR] [-o FILE]   write the F
        gen_unicode_tables.py --check-driver PROGRAM                  run the check_tables driver and compare every
                                                                      codepoint 0..10FFFF with an independent parse
 
+       gen_unicode_tables.py --check-properties PROGRAM              run the check_properties driver, the \\p{...} of the
+                                                                     regular expressions, and compare the members
+                                                                     of every property with an independent parse
+
 The UCD files are downloaded once into the cache (default build/utf8/ucd-VERSION, git-ignored) and verified against
 the SHA-256 pinned below: a file that differs stops the generation. To move to another Unicode version, add its hashes
 to PINNED (first download, then review the diff of the generated module) and change DEFAULT_VERSION.
@@ -45,6 +49,7 @@ FILES = (
     "extracted/DerivedGeneralCategory.txt",
     "PropList.txt",
     "CaseFolding.txt",
+    "PropertyValueAliases.txt",
 )
 PINNED = {  # version -> file -> SHA-256 (recorded at the first download, 2026-10-30)
     "17.0.0": {
@@ -53,6 +58,8 @@ PINNED = {  # version -> file -> SHA-256 (recorded at the first download, 2026-1
         "PropList.txt": "130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd",
         # recorded at the first download, 2026-11-27 (issue #55)
         "CaseFolding.txt": "ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183",
+        # recorded at the first download, 2027-01-01 (issue #56)
+        "PropertyValueAliases.txt": "64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a",
     },
 }
 HANGUL_JAMO_MEDIAL_FINAL = [(0x1160, 0x11FF), (0xD7B0, 0xD7FF)]
@@ -69,6 +76,10 @@ TABLES = (
 FOLD_TABLES = ("CASE_FOLD_RUNS", "CASE_FOLD_FULL")
 FOLD_STATUSES = ("C", "F")  # full case folding; S (simple) and T (Turkic) are not used
 MAX_FOLD_GROWTH = 3  # bytes of a folding over bytes of its codepoint, at most: casefold allocates 3 times the input
+
+
+GC_RADIX = 32  # a run of GENERAL_CATEGORY_RUNS is its first codepoint * GC_RADIX + the number of its category
+MAX_LINES = 200  # lines of a statement: the standard allowed 255 continuation lines until Fortran 2023
 
 
 class UcdError(Exception):
@@ -232,6 +243,85 @@ def fortran_table(name: str, ranges: list[tuple[int, ...]], purpose: str) -> str
     return "\n".join([f"! {purpose}", head, *lines])
 
 
+def chunked_table(name: str, values: list[int], purpose: str) -> str:
+    """Return the declaration of a list of integers, in pieces of at most MAX_LINES lines joined by a last parameter."""
+    lines, line = [], "  "
+    for value in values:
+        item = f"{value}, "
+        if len(line) + len(item) > 112:
+            lines.append(line.rstrip())
+            line = "  "
+        line += item
+    lines.append(line.rstrip())
+    parts, names, first = [f"! {purpose}"], [], 0
+    for start in range(0, len(lines), MAX_LINES):
+        piece = lines[start : start + MAX_LINES]
+        count = sum(text.count(",") for text in piece)
+        names.append(f"{name}_{len(names) + 1}")
+        body = " &\n".join(piece).removesuffix(",")
+        parts.append(f"integer(I4P), parameter :: {names[-1]}(1:{count}) = [ &\n{body}]")
+        first += count
+    joined = ", ".join(names)
+    parts.append(f"integer(I4P), parameter :: {name}(1:{first}) = [{joined}]")
+    return "\n".join(parts)
+
+
+def names_table(name: str, names: list[str], purpose: str) -> str:
+    """Return the declaration of a list of names, padded to the longest."""
+    width = max(map(len, names))
+    lines, line = [], "  "
+    for item in (f"'{text:{width}s}', " for text in names):
+        if len(line) + len(item) > 112:
+            lines.append(line.rstrip())
+            line = "  "
+        line += item
+    lines.append(line.rstrip().removesuffix(","))
+    body = " &\n".join(lines)
+    return f"! {purpose}\ncharacter(len={width}), parameter :: {name}(1:{len(names)}) = [ &\n{body}]"
+
+
+def aliases(text: str, prop: str) -> list[list[str]]:
+    """The names of each value of a property in PropertyValueAliases.txt, the short one first."""
+    found = []
+    for line in text.splitlines():
+        fields = [field.strip() for field in line.split("#", 1)[0].split(";")]
+        if fields[0] == prop:
+            found.append(list(dict.fromkeys(fields[1:])))
+    return found
+
+
+def category_tables(texts: dict[str, str]) -> dict[str, list]:
+    """General_Category: the runs of the whole codespace, and the names with the categories each one stands for.
+
+    GENERAL_CATEGORY_RUNS has a value per run of codepoints of the same category, first * GC_RADIX + number; a run ends
+    where the next one starts, the last one at U+10FFFF. A mask has the bit `number` set for each category.
+    """
+    groups = aliases(texts["PropertyValueAliases.txt"], "gc")
+    single = sorted(names[0] for names in groups if len(names[0]) == 2 and names[0] != "LC")
+    number = {category: k for k, category in enumerate(single)}
+    runs: list[tuple[int, int]] = []
+    following = 0
+    for first, last, category in sorted(records(texts["extracted/DerivedGeneralCategory.txt"])):
+        if first != following:
+            raise UcdError(f"U+{following:04X} has no category")
+        following = last + 1
+        if not runs or runs[-1][1] != number[category]:
+            runs.append((first, number[category]))
+    if following != 0x110000:
+        raise UcdError("the categories do not cover the codespace")
+    names, masks = [], []
+    for group in groups:
+        short = group[0]
+        members = ["Ll", "Lt", "Lu"] if short == "LC" else [c for c in single if c.startswith(short)]
+        names.extend(group)
+        masks.extend([sum(1 << number[c] for c in members)] * len(group))
+    return {
+        "GENERAL_CATEGORY_RUNS": [first * GC_RADIX + k for first, k in runs],
+        "GENERAL_CATEGORY_NAMES": names,
+        "GENERAL_CATEGORY_MASKS": masks,
+    }
+
+
 def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
     """Return the Fortran module."""
     purposes = {
@@ -246,7 +336,8 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         "!< Unicode property tables of StringiFor, generated: do not edit.",
         "!<",
         f"!< Generated by scripts/utf8/gen_unicode_tables.py from the Unicode Character Database {version}",
-        "!< (EastAsianWidth.txt, extracted/DerivedGeneralCategory.txt, PropList.txt, CaseFolding.txt). Each property",
+        "!< (EastAsianWidth.txt, extracted/DerivedGeneralCategory.txt, PropList.txt, CaseFolding.txt,",
+        "!< PropertyValueAliases.txt). Each property",
         "!< table is a sorted list of disjoint, non-adjacent ranges of codepoints, one column [first, last] per range;",
         "!< `in_ranges` searches one. The case folding (statuses C and F) is two tables, looked up by `case_fold`.",
         "module stringifor_unicode_tables",
@@ -259,6 +350,10 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         *(f"public :: {name}" for name in TABLES),
         "public :: CASE_FOLD_RUNS",
         "public :: CASE_FOLD_FULL",
+        "public :: GC_RADIX",
+        "public :: GENERAL_CATEGORY_RUNS",
+        "public :: GENERAL_CATEGORY_NAMES",
+        "public :: GENERAL_CATEGORY_MASKS",
         "public :: case_fold",
         "public :: in_ranges",
         "",
@@ -266,6 +361,22 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         *(
             fortran_table(name, built[name], purposes[name])
             for name in (*TABLES, *FOLD_TABLES)
+        ),
+        f"integer(I4P), parameter :: GC_RADIX = {GC_RADIX} !< A run of categories is its first codepoint * GC_RADIX + k.",
+        chunked_table(
+            "GENERAL_CATEGORY_RUNS",
+            built["GENERAL_CATEGORY_RUNS"],
+            "General_Category: first codepoint * GC_RADIX + category of each run; a run ends where the next starts.",
+        ),
+        names_table(
+            "GENERAL_CATEGORY_NAMES",
+            built["GENERAL_CATEGORY_NAMES"],
+            "Names of the categories and of their groups (PropertyValueAliases.txt, gc).",
+        ),
+        chunked_table(
+            "GENERAL_CATEGORY_MASKS",
+            built["GENERAL_CATEGORY_MASKS"],
+            "Categories each name stands for: bit k for the category k.",
         ),
         "",
         "contains",
@@ -454,6 +565,75 @@ def naive_folding(text: str) -> dict[int, tuple[int, ...]]:
     return found
 
 
+def naive_properties(texts: dict[str, str]) -> dict[str, set[int]]:
+    """Members of each property expression, \\p{EXPRESSION}, by a separate reading of the files."""
+    pattern = re.compile(r"^([0-9A-F]{4,6})(?:\.\.([0-9A-F]{4,6}))?\s*;\s*(\w+)", re.MULTILINE)
+
+    def members(name: str) -> dict[str, set[int]]:
+        found: dict[str, set[int]] = {}
+        for first, last, value in pattern.findall(texts[name]):
+            found.setdefault(value, set()).update(range(int(first, 16), int(last or first, 16) + 1))
+        return found
+
+    everything = set(range(0x110000))
+    category = members("extracted/DerivedGeneralCategory.txt")
+    expected = {
+        "Any": everything,
+        "ASCII": set(range(128)),
+        "Assigned": everything - category["Cn"],
+    }
+    for line in texts["PropertyValueAliases.txt"].splitlines():
+        if not line.startswith("gc ;"):
+            continue
+        data, _, comment = line.rpartition("#") if "#" in line else (line, "", "")
+        names = [name.strip() for name in data.split(";")[1:]]
+        parts = [part.strip() for part in comment.split("|")] if comment else names[:1]
+        value = set().union(*(category[part] for part in parts))
+        for name in names:
+            for form in (name, f"gc={name}", f"General_Category={name}"):
+                expected[form] = value
+    return expected
+
+
+def check_properties(driver: Path, texts: dict[str, str]) -> int:
+    """Compare the members the regular expressions find for every property with the naive reading.
+
+    The driver gets an expression per line and answers a line per run of codepoints, "FIRST LAST", then "end", or "E" if
+    the expression does not compile. It searches a text of all the scalar values, so the surrogates are not compared.
+    """
+    expected = naive_properties(texts)
+    wrong_names = ["Foo", "letter", "L=Lu", "gc=", "gc=Foo", "", "lu", "Lu ", "gc=Any", "sc=Foo", "IsL", "L&"]
+    names = [*expected, *wrong_names]
+    output = subprocess.run(
+        [driver], input="".join(f"{name}|\n" for name in names), capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    surrogates = set(range(0xD800, 0xE000))
+    lines = iter(output)
+    failures = 0
+    for name in names:
+        found: set[int] | None = set()
+        for line in lines:
+            if line == "end":
+                break
+            if line == "E":
+                found = None
+                break
+            first, last = map(int, line.split())
+            found.update(range(first, last + 1))
+        if name in expected:
+            good = found is not None and found - surrogates == expected[name] - surrogates
+        else:
+            good = found is None
+        if not good:
+            failures += 1
+            print(f"  \\p{{{name}}}: " + ("rejected" if found is None else f"{len(found)} codepoints") + "  MISMATCH")
+    print(
+        f"gen_unicode_tables: {len(expected)} property expressions over the 1112064 scalar values, "
+        f"{len(wrong_names)} wrong ones, {failures} differ"
+    )
+    return 1 if failures else 0
+
+
 def check_driver(driver: Path, texts: dict[str, str]) -> int:
     """Compare the ranges and the foldings the Fortran lookup finds over 0..10FFFF with the naive reading."""
     output = subprocess.run([driver], capture_output=True, text=True, check=True).stdout
@@ -512,6 +692,9 @@ def main() -> int:
     parser.add_argument(
         "--check-driver", type=Path, help="check_tables program to verify"
     )
+    parser.add_argument(
+        "--check-properties", type=Path, help="check_properties program to verify"
+    )
     args = parser.parse_args()
     cache = args.cache or ROOT / "build" / "utf8" / f"ucd-{args.version}"
     try:
@@ -521,7 +704,13 @@ def main() -> int:
         return 1
     if args.check_driver:
         return check_driver(args.check_driver, texts)
-    built = {**tables(texts), **fold_tables(texts["CaseFolding.txt"])}
+    if args.check_properties:
+        return check_properties(args.check_properties, texts)
+    built = {
+        **tables(texts),
+        **fold_tables(texts["CaseFolding.txt"]),
+        **category_tables(texts),
+    }
     failures = counts_check(texts, built)
     for failure in failures:
         print(f"gen_unicode_tables: {failure}", file=sys.stderr)

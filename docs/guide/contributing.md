@@ -42,8 +42,10 @@ built with any compiler (`FC=nvfortran ...`); their products go to `build/utf8/`
   `scripts/utf8/baselines/` (re-measure a failing timing before calling it a regression).
 - `python3 -I scripts/utf8/gen_unicode_tables.py`: regenerates `src/lib/stringifor_unicode_tables.F90` (property
   tables and case folding) from the pinned Unicode Character Database (`EastAsianWidth.txt`,
-  `extracted/DerivedGeneralCategory.txt`, `PropList.txt`, `CaseFolding.txt`); never edit that module by hand.
-  `--check` verifies it, `--check-driver build/utf8/gfortran/bin/check_tables` checks its lookup on every codepoint.
+  `extracted/DerivedGeneralCategory.txt`, `PropList.txt`, `CaseFolding.txt`, `PropertyValueAliases.txt`); never edit that module by hand.
+  `--check` verifies it, `--check-driver build/utf8/gfortran/bin/check_tables` checks its lookup on every codepoint,
+  `--check-properties build/utf8/gfortran/bin/check_properties` the members of every `\p{...}` of the regular
+  expressions.
 
 The `UTF-8 harness` workflow runs the corpus self-test, the table checks and the oracle suites.
 

@@ -76,6 +76,7 @@ The differences from the Python dialect, whose syntax is the one of [Syntax](#sy
 | `\xHH` from 80 up | the **byte** HH | the character U+00HH; the byte HH is `\uDCHH` |
 | named group | `(?P<name>...)` | `(?<name>...)`; a name may hold `$` |
 | `\cX`, `\0` | error | the control character of the letter X, NUL |
+| `\p{...}`, `\P{...}` | error | a character with, or without, a [Unicode property](#unicode-properties) |
 | `\a`, `\A`, `\z`, `\Z` | bell, start and end of the subject | error |
 | `\` before a character that is not special | that character, unless a letter or a digit | error, except `\/` and, in a set, `\-` |
 | a `{`, `}` or `]` alone | that character | error: write `\{`, `\}`, `\]` |
@@ -100,6 +101,7 @@ quantifier    = "*" | "+" | "?" | "{" count [ "," [ count ] ] "}" ;
 atom          = "(" [ "?:" | "?<" name ">" ] alternation ")" | "[" [ "^" ] { item } "]"
               | "." | "^" | "$" | escape | character ;
 item          = ( character | escape ) [ "-" ( character | escape ) ] | class-escape ;
+class-escape  = "\" ( "d" | "D" | "w" | "W" | "s" | "S" | ( "p" | "P" ) "{" property "}" ) ;
 escape        = "\" ( "t" | "n" | "v" | "f" | "r" | "0" | "c" letter | "x" 2 * hex | "u" 4 * hex
               | "u{" hex { hex } "}" | "^" | "$" | "\" | "." | "*" | "+" | "?" | "(" | ")" | "[" | "]" | "{"
               | "}" | "|" | "/" | "-" (* in a set *) | "b" (* in a set *) ) ;
@@ -110,6 +112,23 @@ The ECMAScript dialect is checked against Node.js on random patterns and subject
 Only the meaning of the pattern changes: `finditer`, `findall`, `split` and `sub` go from a match to the next one, and
 read their templates, in the same way in the two dialects. The module procedures `re_search` and friends compile the
 Python dialect; pass them a compiled `regex` to use the other one.
+
+### Unicode properties
+
+In the ECMAScript dialect `\p{...}` is a character with a Unicode property and `\P{...}` one without it, alone or in a set:
+
+<<< @/examples/snippets/regex_tour-properties.f90
+
+| Expression | Characters |
+|---|---|
+| `\p{L}`, `\p{Letter}`, `\p{gc=L}`, `\p{General_Category=Letter}` | a general category, or a group of categories, by its short or long name |
+| `\p{Any}`, `\p{ASCII}`, `\p{Assigned}` | every character, U+0000 to U+007F, every character with a category other than `Cn` |
+
+The categories are those of Unicode 17: `L` (letters: `Lu`, `Ll`, `Lt`, and the three together `LC`, `Lm`, `Lo`), `M`
+(marks: `Mn`, `Mc`, `Me`), `N` (numbers: `Nd`, `Nl`, `No`), `P` (punctuation: `Pc`, `Pd`, `Ps`, `Pe`, `Pi`, `Pf`, `Po`),
+`S` (symbols: `Sm`, `Sc`, `Sk`, `So`), `Z` (separators: `Zs`, `Zl`, `Zp`) and `C` (the rest: `Cc`, `Cf`, `Cs`, `Co`,
+`Cn`). The long names are those of the Unicode Character Database, with the case they have there; an unknown name is an
+error. An ill-formed byte has the category `Cs`, as a lone surrogate has in ECMAScript.
 
 ## Matching
 

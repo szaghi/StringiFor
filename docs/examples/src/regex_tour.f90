@@ -37,6 +37,12 @@ parts = re_split('a, b ;c', '\s*[,;]\s*')
 print '(3(A,"|"))', (parts(i)%chars(), i=1, size(parts))
 !endregion sub
 
+!region properties
+call re%compile('\p{Lu}\p{L}*', dialect=RE_ECMASCRIPT)
+parts = re%findall('Évora, Łódź and Αθήνα')
+print '(3(A,"|"))', (parts(i)%chars(), i=1, size(parts))
+!endregion properties
+
 !region errors
 call re%compile('(\d+', iostat=iostat, iomsg=iomsg)
 print '(A,I0,2A)', 'error at byte ', iostat, ': ', trim(iomsg)
