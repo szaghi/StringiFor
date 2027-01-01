@@ -19,8 +19,9 @@ character(len=16), parameter :: PATTERNS(5) = [character(len=16) :: '(a*)*[bc]',
 character(len=24), parameter :: ECMA_PATTERNS(10) = [character(len=24) :: '(a*)*[bc]', '(?:(a)|b)*[cd]', '(a|)*[bc]', '(a?)*?[bc]', &
                                                       '(?:a|())*[bc]', '(((a*)*)*)*[bc]', '^(?=.*b)(?=.*c)(a*)*$', &
                                                       '(?:a(?=.*b))*[cd]', '(?=(a*)*b)', '(?:a(?=.*!(?!b)))*[cd]'] !< For ECMAScript.
-character(len=16), parameter :: START_PATTERNS(2) = [character(len=16) :: '^[b-z]+$', '^(?:a|b)$|^c$'] !< Start optimisations.
-real(real64),      parameter :: START_LIMITS(2) = [1._real64, 1._real64] !< Largest times (microseconds).
+character(len=16), parameter :: START_PATTERNS(4) = [character(len=16) :: '^[b-z]+$', '^(?:a|b)$|^c$', 'foo', &
+                                                      '[fg]oo'] !< Start optimisations.
+real(real64),      parameter :: START_LIMITS(4) = [1._real64, 1._real64, 50._real64, 100._real64] !< Largest times (us).
 integer,           parameter :: SIZES(3) = [1000, 10000, 100000]
 real(real64)                 :: per_byte(3) !< Time per byte (ns) for each size.
 real(real64)                 :: seconds     !< Time of one search.

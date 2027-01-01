@@ -1783,6 +1783,39 @@ def regex_calls(data: bytes, rng: random.Random) -> list[tuple[Arg, ...]]:
     return calls
 
 
+LONG_CALLS = 4000  # random calls on long subjects, for each dialect
+
+
+def long_call(
+    rng: random.Random, atoms: list[bytes], units: list[bytes]
+) -> tuple[bytes, bytes]:
+    """A plain pattern and a long subject where a match, if any, is often far from the start.
+
+    For the start optimisations of the search: most positions hold a few filler units, of one or more bytes. The pattern
+    has one unlimited quantifier at most, because the references backtrack.
+    """
+    branches = []
+    for _ in range(rng.choice([1, 1, 2])):
+        items = [rng.choice(atoms) for _ in range(rng.randint(1, 4))]
+        if rng.random() < 0.4:
+            items[rng.randrange(len(items))] += rng.choice([b"?", b"??", b"{0,2}"])
+        if not branches and rng.random() < 0.4:
+            k = rng.randrange(len(items))
+            if not items[k].endswith((b"?", b"}")):
+                items[k] += rng.choice([b"*", b"+", b"*?", b"+?"])
+        if rng.random() < 0.2:
+            items[0] = b"(" + items[0] + b")"
+        if rng.random() < 0.15:
+            items.insert(0, rng.choice([b"^", b"\\b"]))
+        branches.append(b"".join(items))
+    filler = rng.sample(units, rng.randint(1, 3))
+    subject = b"".join(
+        b"".join(rng.choice(some) for _ in range(rng.randint(0, longest)))
+        for some, longest in ((filler, 150), (units, 4), (filler, 80), (units, 4))
+    )
+    return b"|".join(branches), subject
+
+
 def regex_extra() -> list[tuple[str, tuple[Arg, ...]]]:
     """The classic cases on the three ways of matching, and many random patterns on random subjects."""
     rng = random.Random(SEED)
@@ -1805,6 +1838,15 @@ def regex_extra() -> list[tuple[str, tuple[Arg, ...]]]:
         count = rng.choice([0, 0, 1, 3])
         calls.append(
             (name, (pattern, flags, subject, count, rng.choice(REGEX_TEMPLATES)))
+        )
+    for _ in range(LONG_CALLS):
+        pattern, subject = long_call(rng, REGEX_ATOMS, REGEX_SUBJECT_UNITS)
+        flags = b"".join(f for f in (b"i", b"m", b"s") if rng.random() < 0.2)
+        start = 1 if rng.random() < 0.7 else rng.choice(char_offsets(subject))
+        name = rng.choice(["re_search", "re_search", "re_test", "re_match"])
+        calls.append((name, (pattern, flags, subject, start)))
+        calls.append(
+            ("re_sub", (pattern, flags, subject, rng.choice([0, 2]), b"<>"))
         )
     return calls
 
@@ -2307,6 +2349,11 @@ def ecma_extra(seed: int = SEED) -> list[tuple[str, tuple[Arg, ...]]]:
         calls.append(
             (rng.choice(hows), (ecma_lookahead_pattern(rng), b"", subject, start))
         )
+    for _ in range(LONG_CALLS):
+        pattern, subject = long_call(rng, ECMA_ATOMS, ECMA_SUBJECT_UNITS)
+        flags = b"".join(f for f in ECMA_FLAGS if rng.random() < 0.25)
+        start = 1 if rng.random() < 0.7 else rng.choice(char_offsets(subject))
+        calls.append((rng.choice(hows), (pattern, flags, subject, start)))
     calls.extend(
         ("ecma_schema", (pattern, b"", subject, 1))
         for pattern, subject, _ in ecma_schema_cases()

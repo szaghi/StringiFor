@@ -114,6 +114,8 @@ type :: regex
   integer                   :: nregs = 0          !< Number of loop registers.
   integer                   :: nlooks = 0         !< Number of lookaheads.
   logical                   :: at_start = .false. !< True if a match can only start at the first byte of the subject.
+  logical                   :: has_first = .false. !< True if first_byte is known: no match is empty.
+  integer                   :: only_byte = -1     !< The only byte that can start a match, -1 if there are others.
   integer                   :: nstack = 0         !< Size of the stack [[add_thread]] needs.
   integer,      allocatable :: op(:)              !< Instructions.
   integer,      allocatable :: arg1(:)            !< First argument of the instructions.
@@ -125,6 +127,7 @@ type :: regex
   logical,      allocatable :: class_negated(:)   !< True if the class is negated.
   type(string), allocatable :: names(:)           !< Name of each group, null if unnamed.
   integer,      allocatable :: look(:,:)          !< Programs and contents of each lookahead, rows LOOK_*.
+  logical                   :: first_byte(0:255) = .false. !< Bytes that can start a match; last, to keep the rest close.
   contains
     procedure, pass(self) :: compile     !< Compile a pattern.
     procedure, pass(self) :: is_compiled !< Return true if the regex is compiled.
@@ -1030,18 +1033,33 @@ contains
   ! private procedures
   pure subroutine find_start(self)
   !< Find what the program tells about the start of its matches, for [[run_vm]]: whether every path to an instruction that
-  !< consumes a unit, or to the match, passes the assertion AS_BOT.
+  !< consumes a unit, or to the match, passes the assertion AS_BOT, and the bytes that can start a match.
   type(regex), intent(inout) :: self     !< The regex, its program set.
   logical                    :: seen(size(self%op)) !< Instructions visited.
   integer                    :: stack(2 * size(self%op) + 1) !< Instructions to visit.
   integer                    :: sp       !< Stack pointer.
   integer                    :: q        !< Instruction.
+  integer                    :: after(size(self%op)) !< Instructions after an AS_BOT, to visit last.
+  integer                    :: na       !< Number of them.
+  logical                    :: first_pass !< No AS_BOT crossed so far.
+  logical                    :: empty    !< A match can be empty.
 
-  self%at_start = .false.
+  self%at_start = .true.
+  self%first_byte = .false.
+  empty = .false.
+  first_pass = .true.
   seen = .false.
+  na = 0
   stack(1) = 1
   sp = 1
-  do while (sp > 0)
+  do
+    if (sp == 0) then
+      if (na == 0) exit
+      first_pass = .false.
+      sp = 1
+      stack(1) = after(na)
+      na = na - 1
+    endif
     q = stack(sp)
     sp = sp - 1
     if (seen(q)) cycle
@@ -1059,18 +1077,125 @@ contains
       stack(sp+2) = self%arg3(q)
       sp = sp + 2
     case (OP_ASSERT)
-      if (self%arg1(q) == AS_BOT) cycle
+      if (self%arg1(q) == AS_BOT .and. first_pass) then
+        na = na + 1
+        after(na) = q + 1
+        cycle
+      endif
       sp = sp + 1
       stack(sp) = q + 1
     case (OP_SAVE, OP_MARK, OP_RESET, OP_ENTER, OP_LEAVE, OP_LOOK)
       sp = sp + 1
       stack(sp) = q + 1
-    case default ! it consumes a unit, or it is the match
-      return
+    case (OP_MATCH)
+      if (first_pass) self%at_start = .false.
+      empty = .true.
+    case default ! it consumes a unit
+      if (first_pass) self%at_start = .false.
+      call add_first_bytes(self, q)
     endselect
   enddo
-  self%at_start = .true.
+  self%has_first = .not.empty .and. count(self%first_byte) < 254 ! with `.` there is nothing to skip
+  self%only_byte = -1
+  if (self%has_first .and. count(self%first_byte) == 1) self%only_byte = findloc(self%first_byte, .true., dim=1) - 1
   endsubroutine find_start
+
+  pure subroutine add_first_bytes(self, pc)
+  !< Add to first_byte the first bytes of the units that the instruction pc consumes.
+  !<
+  !< The bytes 80 to BF are also inside the characters, where a search must not stop. They are added only together with all
+  !< those from 80 up: then a search that skips the other bytes meets the first byte of a character before the next ones.
+  type(regex), intent(inout) :: self !< The regex.
+  integer,     intent(in)    :: pc   !< Instruction.
+  integer                    :: code !< Code of a unit.
+  integer                    :: k    !< Class.
+  integer                    :: r    !< Range.
+  logical                    :: inside(0:127) !< ASCII characters in a class.
+  logical                    :: above !< A character that is not ASCII can be consumed.
+
+  code = self%arg1(pc)
+  above = .false.
+  select case (self%op(pc))
+  case (OP_CHAR)
+    if (code < 128) then
+      self%first_byte(code) = .true.
+    elseif (code < 2048) then
+      self%first_byte(192 + code / 64) = .true.
+    elseif (code >= 55296 .and. code <= 57343) then ! an ill-formed byte
+      above = .true.
+    elseif (code < 65536) then
+      self%first_byte(224 + code / 4096) = .true.
+    else
+      self%first_byte(240 + code / 262144) = .true.
+    endif
+  case (OP_CHARI, OP_CHARU)
+    if (code < 128) then
+      self%first_byte(code) = .true.
+      if (code >= 97 .and. code <= 122) self%first_byte(code - 32) = .true.
+    endif
+    above = self%op(pc) == OP_CHARU ! also for a letter: U+017F folds to s, U+212A to k
+  case (OP_CLASS)
+    k = code
+    inside = .false.
+    do r = self%class_first(k), self%class_last(k)
+      if (self%ranges(2, r) > 127) above = .true.
+      if (self%ranges(1, r) > 127) exit
+      inside(self%ranges(1, r):min(127_I4P, self%ranges(2, r))) = .true.
+    enddo
+    if (self%class_negated(k)) then
+      inside = .not.inside
+      above = .true.
+    endif
+    self%first_byte(0:127) = self%first_byte(0:127) .or. inside
+  case default ! OP_ANY, OP_ANYNL, OP_ANYLT
+    self%first_byte = .true.
+  endselect
+  if (above) self%first_byte(128:255) = .true.
+  endsubroutine add_first_bytes
+
+  pure function find_byte(subject, start, byte) result(pos)
+  !< Return the position of the first byte `byte` of the subject from start on, len(subject) + 1 if there is none.
+  !<
+  !< In blocks, which compilers vectorize. Not with INDEX, which nvfortran 26.9 gets wrong when the byte is a NUL.
+  character(len=*), intent(in) :: subject !< The subject.
+  integer,          intent(in) :: start   !< First position.
+  character(len=1), intent(in) :: byte    !< The byte.
+  integer                      :: pos     !< Position.
+  integer, parameter           :: BLOCK_SIZE = 64 !< Bytes of a block.
+  integer                      :: hits    !< Bytes found in a block.
+  integer                      :: k       !< Counter.
+
+  pos = start
+  do while (pos + BLOCK_SIZE - 1 <= len(subject))
+    hits = 0
+    do k = pos, pos + BLOCK_SIZE - 1
+      hits = hits + merge(1, 0, subject(k:k) == byte)
+    enddo
+    if (hits > 0) exit
+    pos = pos + BLOCK_SIZE
+  enddo
+  do while (pos <= len(subject))
+    if (subject(pos:pos) == byte) return
+    pos = pos + 1
+  enddo
+  endfunction find_byte
+
+  pure function next_start(self, subject, start) result(pos)
+  !< Return the first position from start on with a byte that can start a match, len(subject) + 1 if there is none.
+  type(regex),      intent(in) :: self    !< The regex, with has_first.
+  character(len=*), intent(in) :: subject !< The subject.
+  integer,          intent(in) :: start   !< First position.
+  integer                      :: pos     !< Position.
+
+  if (self%only_byte >= 0) then
+    pos = find_byte(subject, start, char(self%only_byte))
+    return
+  endif
+  do pos = start, len(subject)
+    if (self%first_byte(ichar(subject(pos:pos)))) return
+  enddo
+  pos = max(start, len(subject) + 1)
+  endfunction next_start
 
   pure function name_index(self, name) result(n)
   !< Return the number of the group named `name` in a match, -1 if there is none.
@@ -1310,6 +1435,7 @@ contains
   integer,          intent(in)           :: nlook    !< Positions of looks: len(subject) + 1, 1 if there are no lookaheads.
   integer(I1P),     intent(in)           :: looks(nlook, *) !< 1 where each lookahead holds, see [[find_looks]].
   logical                                :: one_start !< Only the first position can start a match.
+  logical                                :: skip     !< Skip the positions whose byte cannot start a match.
   integer                                :: first    !< First byte of the search.
   integer                                :: n        !< Length of the subject.
   integer                                :: m        !< Size of the program.
@@ -1344,6 +1470,13 @@ contains
     if (first > 1) return
     one_start = .true.
   endif
+  skip = self%has_first .and. entry == 1 ! then no match is empty, and advance has no effect
+  if (skip) then
+    if (.not.one_start) first = next_start(self, subject, first)
+    if (first > n) return
+    if (.not.self%first_byte(ichar(subject(first:first)))) return
+    skip = .not.one_start
+  endif
   m = size(self%op)
   nslots = 2 * (self%ngroups + 1) + self%nlooks
   skipped = merge(0, nslots, captures)
@@ -1376,6 +1509,7 @@ contains
     if (cn == 0) then ! no thread alive: stop, or try the next start
       if (matched .or. one_start .or. i > n) exit
       i = i + len_unit
+      if (skip) i = next_start(self, subject, i)
       cgen = cgen + 1 ! a new list: the instructions marked at the previous position are free again
       cycle
     endif
@@ -1415,6 +1549,9 @@ contains
     cn = nn
     cgen = ngen
     i = i + len_unit
+    if (skip .and. cn == 0) then ! only with no thread alive: a test at each position costs more than it saves
+      if (.not.matched) i = next_start(self, subject, i)
+    endif
   enddo
   endsubroutine run_vm
 
