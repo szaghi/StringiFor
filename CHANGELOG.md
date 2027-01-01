@@ -4,6 +4,25 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.13.1] — 2027-01-01
+### Documentation
+- **comparison**: Measured times against PCRE2
+
+
+### Fixed
+- **oracle**: \B in an empty subject with Python 3.14
+
+
+### Performance
+- **regex**: Stop an anchored search after the first position
+
+- **regex**: Skip to a byte that can start a match
+
+- **regex**: No search without a byte every match needs
+
+- **regex**: Test the general categories at match time
+
+
 ## [1.13.0] — 2027-01-01
 ### Added
 - **regex**: Test, a yes/no search without captures
