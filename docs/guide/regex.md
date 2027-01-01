@@ -276,7 +276,8 @@ are linear too, as `(?:a(?=.*b))*[cd]` (25 ns per byte); a short lookahead costs
 Before it runs, a search looks for reasons to do less. A pattern that starts with `^` (without `m`) is tried at the start of the
 subject only: a validation as `^[a-z]+$` ends at the first character that is wrong, however long the subject is. A pattern that
 cannot match empty has a set of bytes that can start a match, `f` and `g` for `[fg]oo`: the search jumps from one of them to the
-next, and the engine runs only there. Looking for a letter that is rare takes 0.05 ns per byte, for one of several 0.2 ns.
+next, and the engine runs only there. Looking for a letter that is rare takes 0.05 ns per byte, for one of several 0.2 ns. And if every match contains a given ASCII character, as the
+`b` of `(a*)*b`, a search in a text without it ends before the engine runs.
 
 This is the time of one search. `finditer` and the methods built on it make a search for each match, and a search may
 read up to the end of the subject before it knows its match, so with many matches the total can be quadratic.

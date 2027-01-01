@@ -116,6 +116,7 @@ type :: regex
   logical                   :: at_start = .false. !< True if a match can only start at the first byte of the subject.
   logical                   :: has_first = .false. !< True if first_byte is known: no match is empty.
   integer                   :: only_byte = -1     !< The only byte that can start a match, -1 if there are others.
+  integer                   :: needed_byte = -1   !< An ASCII byte that every match contains, -1 if none is known.
   integer                   :: nstack = 0         !< Size of the stack [[add_thread]] needs.
   integer,      allocatable :: op(:)              !< Instructions.
   integer,      allocatable :: arg1(:)            !< First argument of the instructions.
@@ -421,6 +422,8 @@ contains
     if (allocated(p%names(i)%raw)) self%names(i)%raw = p%names(i)%raw
   enddo
   call find_start(self)
+  self%needed_byte = needed(p, root)
+  if (self%needed_byte == self%only_byte) self%needed_byte = -1 ! the search looks for it anyway
   self%compiled = .true.
   endsubroutine compile
 
@@ -1469,6 +1472,9 @@ contains
   if (.not.anchored .and. self%at_start) then
     if (first > 1) return
     one_start = .true.
+  endif
+  if (self%needed_byte >= 0 .and. .not.one_start) then ! not for a match at start only, which may not read so far
+    if (find_byte(subject, first, char(self%needed_byte)) > n) return
   endif
   skip = self%has_first .and. entry == 1 ! then no match is empty, and advance has no effect
   if (skip) then
@@ -3588,6 +3594,37 @@ contains
   p%arg2(p%npc) = 0 ; if (present(a2)) p%arg2(p%npc) = a2
   p%arg3(p%npc) = 0 ; if (present(a3)) p%arg3(p%npc) = a3
   endsubroutine emit
+
+  pure recursive function needed(p, node) result(byte)
+  !< Return an ASCII byte that every match of the node contains, the last one of a concatenation, -1 if none is found.
+  !<
+  !< What is in a lookahead does not count: it is not in the match, so the searches of [[regex:finditer]] could each read
+  !< the subject up to it again. A byte of the match is instead found before the match ends, and read once.
+  type(parser), intent(in) :: p    !< Parser.
+  integer,      intent(in) :: node !< The node.
+  integer                  :: byte !< The byte, or -1.
+  integer                  :: c    !< Child.
+  integer                  :: last !< Byte of a child.
+
+  byte = -1
+  select case (p%kind(node))
+  case (N_LIT)
+    if (p%val1(node) > 127) return
+    if (p%nocase .and. ior(p%val1(node), 32) >= 97 .and. ior(p%val1(node), 32) <= 122) return ! a letter has two cases
+    byte = p%val1(node)
+  case (N_GROUP)
+    byte = needed(p, p%child(node))
+  case (N_REPEAT)
+    if (p%val1(node) > 0) byte = needed(p, p%child(node))
+  case (N_CAT)
+    c = p%child(node)
+    do while (c /= 0)
+      last = needed(p, c)
+      if (last >= 0) byte = last
+      c = p%sibling(c)
+    enddo
+  endselect
+  endfunction needed
 
   pure recursive function nullable(p, node) result(empty)
   !< Return true if the node can match the empty string.

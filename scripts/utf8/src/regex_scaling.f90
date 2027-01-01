@@ -16,12 +16,15 @@ implicit none
 character(len=1),  parameter :: BS = achar(92) !< Backslash (nvfortran reads backslash escapes in literals).
 character(len=16), parameter :: PATTERNS(5) = [character(len=16) :: '(a*)*[bc]', '(a|aa)*[bc]', '(a+a+)+[bc]', '(a|a)*[bc]', &
                                                 '('//BS//'w+'//BS//'s?)*[!][xy]'] !< Exponential for a backtracking engine.
-character(len=24), parameter :: ECMA_PATTERNS(10) = [character(len=24) :: '(a*)*[bc]', '(?:(a)|b)*[cd]', '(a|)*[bc]', '(a?)*?[bc]', &
+character(len=24), parameter :: ECMA_PATTERNS(10) = [character(len=24) :: '(a*)*[bc]', '(?:(a)|b)*[cd]', '(a|)*[bc]', &
+                                                      '(a?)*?[bc]', &
                                                       '(?:a|())*[bc]', '(((a*)*)*)*[bc]', '^(?=.*b)(?=.*c)(a*)*$', &
-                                                      '(?:a(?=.*b))*[cd]', '(?=(a*)*b)', '(?:a(?=.*!(?!b)))*[cd]'] !< For ECMAScript.
-character(len=16), parameter :: START_PATTERNS(4) = [character(len=16) :: '^[b-z]+$', '^(?:a|b)$|^c$', 'foo', &
-                                                      '[fg]oo'] !< Start optimisations.
-real(real64),      parameter :: START_LIMITS(4) = [1._real64, 1._real64, 50._real64, 100._real64] !< Largest times (us).
+                                                      '(?:a(?=.*b))*[cd]', '(?=(a*)*b)', &
+                                                      '(?:a(?=.*!(?!b)))*[cd]'] !< For ECMAScript.
+character(len=16), parameter :: START_PATTERNS(6) = [character(len=16) :: '^[b-z]+$', '^(?:a|b)$|^c$', 'foo', &
+                                                      '[fg][op]', '(a*)*b', '[a-z]+x'] !< Start optimisations.
+real(real64),      parameter :: START_LIMITS(6) = [1._real64, 1._real64, 50._real64, 100._real64, &
+                                                50._real64, 50._real64] !< Largest times (us).
 integer,           parameter :: SIZES(3) = [1000, 10000, 100000]
 real(real64)                 :: per_byte(3) !< Time per byte (ns) for each size.
 real(real64)                 :: seconds     !< Time of one search.
@@ -80,6 +83,14 @@ do k = 1, size(START_PATTERNS)
     status = 1
   endif
 enddo
+do s = 2, 3 ! the byte that every match needs is looked for at each search: the time stays linear
+  per_byte(s) = all_time('a.*?b', SIZES(s)) / SIZES(s) * 1.e9_real64
+  write(output_unit, '(a,",",i0,",",f10.3)') 'a.*?b by finditer', SIZES(s), per_byte(s)
+enddo
+if (per_byte(3) > 2 * per_byte(2)) then
+  write(output_unit, '(a)') 'regex_scaling: finditer is not linear in the subject'
+  status = 1
+endif
 if (status /= 0) error stop 1
 
 contains
@@ -97,6 +108,29 @@ contains
   enddo
   pattern = pattern//']+[bc]'
   endfunction ranges_class
+
+  function all_time(pattern, n) result(best)
+  !< Best of 3 times of finding all the matches of the pattern in n bytes 'abab...' (s).
+  character(len=*), intent(in)   :: pattern !< Pattern.
+  integer,          intent(in)   :: n       !< Bytes.
+  real(real64)                   :: best    !< Time (s).
+  type(regex)                    :: re      !< The regex.
+  type(regex_match), allocatable :: m(:)    !< Matches.
+  integer(int64)                 :: t0      !< Start.
+  integer(int64)                 :: t1      !< End.
+  integer(int64)                 :: rate    !< Clock rate.
+  integer                        :: r       !< Repetition.
+
+  call re%compile(pattern)
+  best = huge(1._real64)
+  do r = 1, 3
+    call system_clock(t0, rate)
+    m = re%finditer(repeat('ab', n / 2))
+    call system_clock(t1)
+    best = min(best, real(t1 - t0, real64) / real(rate, real64))
+  enddo
+  if (size(m) /= n / 2) error stop 'regex_scaling: wrong number of matches'
+  endfunction all_time
 
   function best_time(pattern, n, by_test, dialect) result(best)
   !< Best of 3 times of searching the pattern in n bytes 'a...a!', which it does not match (s).
