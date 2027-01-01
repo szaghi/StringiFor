@@ -1,0 +1,7 @@
+$ json_pattern
+valid    Nozzle_2
+valid    Élan
+invalid  nozzle
+invalid  Nozzle 2
+not a pattern: missing ), unterminated group opened at byte 2
+not supported: repeat count above 1000

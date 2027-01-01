@@ -176,6 +176,19 @@ groups without capturing, so `findall` returns the whole matches.
 In the ECMAScript dialect `\u{...}` is a character by its codepoint, with as many digits as it needs; in the default one
 it is `\u00e9` or `\U0001f600`, with exactly 4 or 8. See [Dialects](/guide/regex#dialects).
 
+## Validate a string with a JSON Schema pattern
+
+<<< @/examples/snippets/json_pattern.f90
+
+<<< @/examples/output/json_pattern.ansi{ansi}
+
+JSON Schema prescribes the regular expressions of ECMAScript with the flag `u`, which is what `RE_ECMASCRIPT` gives. The
+pattern is not anchored: write `^` and `$` to check the whole string. In the JSON file each backslash is doubled, and the
+JSON parser halves them: `compile` takes the decoded pattern. `test` is enough for a yes or no, and `category` tells a
+malformed pattern (`RE_SYNTAX`) from one above a limit (`RE_LIMIT`), two different errors for a validator. The time of
+`test` grows linearly with the string, whatever the pattern, so a schema from somebody else cannot hang the program.
+See [Dialects](/guide/regex#dialects).
+
 ## Rename files that follow a pattern
 
 <<< @/examples/snippets/regex_rename.f90
