@@ -11,7 +11,7 @@ A Fortran 2008+ compliant compiler is required. These are tested:
 | GNU gfortran 14 | pass | not run | CI, on macOS |
 | Intel ifx 2026.1, 2026.2 | pass | pass | CI for the tests, by hand for the oracle |
 | LLVM flang 22 | pass | pass | CI, `flang=22` of conda-forge |
-| NVIDIA nvfortran 26.9 | not run | pass | by hand |
+| NVIDIA nvfortran 26.9 | 194 of 198, with `-Mbackslash -D_NVF` | pass | by hand |
 | LFortran 0.71 | 197 of 198 | pass | CI, with the failures listed in `scripts/ci/lfortran-known-failures.txt` |
 | NAG nagfor | not tested | not tested | |
 

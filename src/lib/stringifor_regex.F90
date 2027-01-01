@@ -609,7 +609,7 @@ contains
   !<```fortran
   !< type(regex)                    :: re
   !< type(regex_match), allocatable :: m(:)
-  !< logical                        :: test_passed(3)
+  !< logical                        :: test_passed(4)
   !< call re%compile('\d+')
   !< m = re%finditer('a1 b22 c333')
   !< test_passed(1) = size(m)==3.and.m(3)%group(0)=='333'.and.all(m(2)%span(0)==[5, 6])
@@ -617,6 +617,9 @@ contains
   !< m = re%finditer('axb')
   !< test_passed(2) = size(m)==4 ! '' at 1, 'x' at 2, '' at 3 (after a non-empty match), '' at the end
   !< test_passed(3) = all(m(3)%span(0)==[3, 2]).and.all(m(4)%span(0)==[4, 3])
+  !< call re%compile('[a-z]')
+  !< m = re%finditer('abcdefghijklmnopqrstuvwxyz')
+  !< test_passed(4) = m(1)%group(0)=='a'.and.m(8)%group(0)=='h'.and.m(26)%group(0)=='z'
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
@@ -624,10 +627,15 @@ contains
   character(len=*), intent(in)           :: subject    !< The subject.
   integer,          intent(in), optional :: start      !< First byte of the search, default 1.
   type(regex_match), allocatable         :: matches(:) !< The matches.
+  type(regex_match), allocatable         :: found(:)   !< The matches, with unused elements at the end.
   integer                                :: n          !< Number of matches.
+  integer                                :: k          !< Counter.
 
-  call all_matches(self, subject, start, 0, matches, n)
-  matches = matches(1:n)
+  call all_matches(self, subject, start, 0, found, n)
+  allocate(matches(n)) ! not matches = matches(1:n): with nvfortran 26.9 the texts of the groups are lost
+  do k = 1, n
+    matches(k) = found(k)
+  enddo
   endfunction finditer_character
 
   pure function finditer_string(self, subject, start) result(matches)
@@ -1409,6 +1417,7 @@ contains
   type(regex_match), allocatable          :: grown(:)   !< Matches, grown.
   type(regex_match)                       :: found      !< A match.
   integer                                 :: pos        !< Where the next search starts.
+  integer                                 :: k          !< Counter.
   logical                                 :: advance    !< The previous match was empty.
 
   allocate(matches(8))
@@ -1421,7 +1430,9 @@ contains
     if (.not.found%found) exit
     if (n == size(matches)) then
       allocate(grown(2 * n))
-      grown(1:n) = matches(1:n)
+      do k = 1, n ! not grown(1:n) = matches(1:n), see finditer_character
+        grown(k) = matches(k)
+      enddo
       call move_alloc(from=grown, to=matches)
     endif
     n = n + 1
