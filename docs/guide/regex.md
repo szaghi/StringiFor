@@ -283,4 +283,5 @@ This is the time of one search. `finditer` and the methods built on it make a se
 read up to the end of the subject before it knows its match, so with many matches the total can be quadratic.
 
 The ranges of a set are sorted, merged and searched by bisection, so a set of 600 ranges costs at most twice as much per
-byte as a set of 6 (the same program checks it). `test` takes about three quarters of the time of `search` on a pattern with a group.
+byte as a set of 6 (the same program checks it). The general categories, `\p{L}`, are looked up in a table at each
+character, without adding ranges to the set, but with the flag `i`. `test` takes about three quarters of the time of `search` on a pattern with a group.

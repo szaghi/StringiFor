@@ -126,6 +126,7 @@ type :: regex
   integer,      allocatable :: class_first(:)     !< First range of each class.
   integer,      allocatable :: class_last(:)      !< Last range of each class.
   logical,      allocatable :: class_negated(:)   !< True if the class is negated.
+  integer(I4P), allocatable :: class_mask(:)      !< General categories in each class, besides its ranges: a bit for each.
   type(string), allocatable :: names(:)           !< Name of each group, null if unnamed.
   integer,      allocatable :: look(:,:)          !< Programs and contents of each lookahead, rows LOOK_*.
   logical                   :: first_byte(0:255) = .false. !< Bytes that can start a match; last, to keep the rest close.
@@ -218,6 +219,7 @@ type :: parser
   integer,      allocatable              :: class_first(:)   !< First range of each class.
   integer,      allocatable              :: class_last(:)    !< Last range of each class.
   logical,      allocatable              :: class_negated(:) !< True if the class is negated.
+  integer(I4P), allocatable              :: class_mask(:)    !< General categories in each class: a bit for each.
   integer                                :: ngroups = 0   !< Number of capturing groups.
   type(string), allocatable              :: names(:)      !< Names of the groups.
   integer                                :: nregs = 0     !< Number of loop registers.
@@ -370,7 +372,7 @@ contains
     if (dialect /= RE_PYTHON .and. dialect /= RE_ECMASCRIPT) call fail(p, 1, 'unknown dialect')
   endif
   allocate(p%kind(8), p%val1(8), p%val2(8), p%val3(8), p%child(8), p%sibling(8))
-  allocate(p%ranges(2, 16), p%class_first(4), p%class_last(4), p%class_negated(4), p%names(4))
+  allocate(p%ranges(2, 16), p%class_first(4), p%class_last(4), p%class_negated(4), p%class_mask(4), p%names(4))
   allocate(p%op(16), p%arg1(16), p%arg2(16), p%arg3(16))
   if (present(flags)) then
     do i = 1, len(flags)
@@ -414,6 +416,7 @@ contains
   self%class_first = p%class_first(1:p%nclasses)
   self%class_last = p%class_last(1:p%nclasses)
   self%class_negated = p%class_negated(1:p%nclasses)
+  self%class_mask = p%class_mask(1:p%nclasses)
   if (allocated(self%look)) deallocate(self%look)
   if (p%nlooks > 0) self%look = p%look(:, 1:p%nlooks)
   if (allocated(self%names)) deallocate(self%names)
@@ -1145,6 +1148,14 @@ contains
       if (self%ranges(1, r) > 127) exit
       inside(self%ranges(1, r):min(127_I4P, self%ranges(2, r))) = .true.
     enddo
+    if (self%class_mask(k) /= 0) then
+      above = .true.
+      do r = 1, size(GENERAL_CATEGORY_RUNS)
+        if (GENERAL_CATEGORY_RUNS(r) / GC_RADIX > 127) exit
+        if (btest(self%class_mask(k), mod(GENERAL_CATEGORY_RUNS(r), GC_RADIX))) &
+          inside(GENERAL_CATEGORY_RUNS(r) / GC_RADIX:min(127_I4P, GENERAL_CATEGORY_RUNS(r+1) / GC_RADIX - 1)) = .true.
+      enddo
+    endif
     if (self%class_negated(k)) then
       inside = .not.inside
       above = .true.
@@ -1801,8 +1812,32 @@ contains
   enddo
   inside = .false.
   if (low == high) inside = code >= self%ranges(1, low) .and. code <= self%ranges(2, low)
+  if (self%class_mask(k) /= 0 .and. .not.inside) inside = btest(self%class_mask(k), general_category(code))
   if (self%class_negated(k)) inside = .not.inside
   endfunction in_class
+
+  pure function general_category(code) result(category)
+  !< Return the number of the general category of a code, 0 to GC_RADIX - 1 (bisection).
+  integer(I4P), intent(in) :: code     !< Code, 0 to MAX_CODE.
+  integer                  :: category !< Number of the category.
+  integer                  :: low      !< First candidate run.
+  integer                  :: high     !< Last candidate run.
+  integer                  :: middle   !< Run tested.
+  integer(I4P)             :: key      !< Largest value of a run that starts at the code.
+
+  key = code * GC_RADIX + GC_RADIX - 1
+  low = 1
+  high = min(size(GENERAL_CATEGORY_RUNS), int(code) + 1) ! the runs before a code are not more than the codes
+  do while (low < high)
+    middle = (low + high + 1) / 2
+    if (GENERAL_CATEGORY_RUNS(middle) <= key) then
+      low = middle
+    else
+      high = middle - 1
+    endif
+  enddo
+  category = mod(GENERAL_CATEGORY_RUNS(low), GC_RADIX)
+  endfunction general_category
 
   pure subroutine all_matches(self, subject, start, limit, matches, n)
   !< Find the matches left to right from the byte start, at most limit of them (0: no limit), as Python's finditer: the
@@ -3084,12 +3119,14 @@ contains
     p%class_first = [p%class_first, p%class_first]
     p%class_last = [p%class_last, p%class_last]
     p%class_negated = [p%class_negated, p%class_negated]
+    p%class_mask = [p%class_mask, p%class_mask]
   endif
   p%nclasses = p%nclasses + 1
   k = p%nclasses
   p%class_first(k) = p%nranges + 1
   p%class_last(k) = p%nranges
   p%class_negated(k) = .false.
+  p%class_mask(k) = 0
   endsubroutine new_class
 
   pure subroutine add_range(p, first, last)
@@ -3157,7 +3194,7 @@ contains
   !< name, alone or after `General_Category=` or `gc=`; a script after `Script=`, `sc=`, `Script_Extensions=` or `scx=`;
   !< `Any`, `ASCII`, `Assigned` and some binary properties.
   type(parser), intent(inout)   :: p       !< Parser.
-  logical,      intent(out)     :: negated !< True for \P.
+  logical,      intent(out)     :: negated !< True for \P, if the caller must take the complement.
   integer                       :: start   !< Position of the backslash.
   integer                       :: close   !< Position of the closing brace.
   integer                       :: equal   !< Position of the equal sign in the expression, 0 if none.
@@ -3186,7 +3223,7 @@ contains
       call add_range(p, 0_I4P, 127_I4P)
       return
     case ('Assigned')
-      call add_categories(p, not(GENERAL_CATEGORY_MASKS(name_position('Cn', GENERAL_CATEGORY_NAMES))))
+      call add_categories(p, not(GENERAL_CATEGORY_MASKS(name_position('Cn', GENERAL_CATEGORY_NAMES))), negated)
       return
     case ('Alphabetic', 'Alpha')
       call add_ranges(p, ALPHABETIC_RANGES)
@@ -3208,10 +3245,10 @@ contains
       return
     endselect
     k = name_position(text, GENERAL_CATEGORY_NAMES)
-    if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k))
+    if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k), negated)
   case ('General_Category=', 'gc=')
     k = name_position(text(equal+1:), GENERAL_CATEGORY_NAMES)
-    if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k))
+    if (k > 0) call add_categories(p, GENERAL_CATEGORY_MASKS(k), negated)
   case ('Script=', 'sc=', 'Script_Extensions=', 'scx=')
     k = name_position(text(equal+1:), SCRIPT_NAMES)
     if (k > 0) call add_script(p, SCRIPT_NUMBERS(k), extensions=index(text(1:equal), 'x') > 0)
@@ -3225,11 +3262,22 @@ contains
   !< Add to the class being built the codepoints of a table of ranges.
   type(parser), intent(inout) :: p           !< Parser.
   integer(I4P), intent(in)    :: ranges(:,:) !< Ranges [first, last].
-  integer                     :: r           !< Counter.
+  integer(I4P), allocatable   :: grown(:,:)  !< Ranges, grown.
+  integer                     :: n           !< Number of ranges.
 
-  do r = 1, size(ranges, dim=2)
-    call add_range(p, ranges(1, r), ranges(2, r))
-  enddo
+  n = size(ranges, dim=2)
+  if (p%nranges + n > MAX_RANGES) then
+    call fail(p, p%ip, 'pattern too large: more than 2000000 ranges in the character sets', RE_LIMIT)
+    return
+  endif
+  if (p%nranges + n > size(p%ranges, dim=2)) then
+    allocate(grown(2, p%nranges + n + size(p%ranges, dim=2)))
+    grown(:, 1:p%nranges) = p%ranges(:, 1:p%nranges)
+    call move_alloc(from=grown, to=p%ranges)
+  endif
+  p%ranges(:, p%nranges+1:p%nranges+n) = ranges
+  p%nranges = p%nranges + n
+  p%class_last(p%nclasses) = p%nranges
   endsubroutine add_ranges
 
   pure subroutine add_script(p, script, extensions)
@@ -3265,14 +3313,24 @@ contains
   endif
   endsubroutine add_script
 
-  pure subroutine add_categories(p, mask)
+  pure subroutine add_categories(p, mask, negated)
   !< Add to the class being built the codepoints of the general categories whose bit is set in the mask.
+  !<
+  !< The class keeps the mask, and [[in_class]] looks at the category of a character: they would be hundreds of ranges. The
+  !< complement is that of the mask, because every code has a category. With flag i the other cases of the members must be
+  !< added, and for that the ranges are needed.
   type(parser), intent(inout) :: p     !< Parser.
   integer(I4P), intent(in)    :: mask  !< Categories.
+  logical,      intent(inout) :: negated !< The complement is wanted: false on exit if it was taken here.
   integer                     :: r     !< Counter.
   integer(I4P)                :: first !< First codepoint of a run.
   integer(I4P)                :: last  !< Last codepoint of a run.
 
+  if (.not.p%nocase) then
+    p%class_mask(p%nclasses) = ior(p%class_mask(p%nclasses), merge(not(mask), mask, negated))
+    negated = .false.
+    return
+  endif
   do r = 1, size(GENERAL_CATEGORY_RUNS)
     if (.not.btest(mask, mod(GENERAL_CATEGORY_RUNS(r), GC_RADIX))) cycle
     first = GENERAL_CATEGORY_RUNS(r) / GC_RADIX
