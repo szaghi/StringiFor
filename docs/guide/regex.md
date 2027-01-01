@@ -265,6 +265,7 @@ On the supported syntax the results are those of Python's `re` with `re.ASCII`, 
 - `findall` with two or more groups returns one group (`group=`, default the whole match), not tuples.
 - Templates of `sub` reject the octal escapes (`\0`, `\123`).
 - `$`, `\b` and the classes are ASCII only, as `re.ASCII`.
+- `\B` does not match in an empty subject, as in Python up to 3.13; from 3.14 on it does.
 
 ## Performance
 

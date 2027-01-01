@@ -1562,13 +1562,20 @@ HEXDIGITS = set(b"0123456789abcdefABCDEF")
 
 
 def to_python_pattern(pattern: bytes) -> str:
-    """Translate a StringiFor pattern for Python: \\z is \\Z, \\xHH above 7F (a byte) is \\udcHH."""
+    """Translate a StringiFor pattern for Python: \\z is \\Z, \\xHH above 7F (a byte) is \\udcHH.
+
+    From Python 3.14 on \\B matches in an empty subject; StringiFor keeps the rule of the versions before.
+    """
     out, i = [], 0
     while i < len(pattern):
         if pattern[i] == 0x5C and i + 1 < len(pattern):
             nxt = pattern[i + 1 : i + 2]
             if nxt == b"z":
                 out.append(b"\\Z")
+                i += 2
+                continue
+            if nxt == b"B" and sys.version_info >= (3, 14):
+                out.append(b"(?!\\A\\Z)\\B")
                 i += 2
                 continue
             if (
