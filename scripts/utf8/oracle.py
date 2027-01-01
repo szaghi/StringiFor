@@ -29,7 +29,7 @@ Suites:
               UCD 17.0.0 read codepoint by codepoint (gen_unicode_tables.naive_sets), on every Unicode scalar value
   positions   positions and lengths in characters (Phase 4 of #51): by=SF_CHARS and byte_pos/char_pos; the reference
               converts the byte results with its own split of the bytes into units
-  regex       regular expressions (Phase 10 of #51): search, match and fullmatch of random patterns of the supported
+  regex       regular expressions (Phase 10 of #51): search, match, fullmatch and test of random patterns of the supported
               syntax on random subjects and on the corpus, against Python's re with re.ASCII on the subject decoded
               with surrogateescape; a pattern StringiFor rejects and Python accepts is allowed and counted
   sort        strsort (Phase 9 of #51): byte, caseless and natural order, the permutation, stability on duplicates,
@@ -1760,6 +1760,12 @@ REGEX_FIXED = [
 ]
 
 
+def regex_test(pattern: bytes, flags: bytes, subject: bytes, start: int) -> str | bool:
+    """The yes/no answer of test: whether search finds a match."""
+    found = regex_run(pattern, flags, subject, start, "search")
+    return found if found == "E" else found != "-"
+
+
 def regex_calls(data: bytes, rng: random.Random) -> list[tuple[Arg, ...]]:
     """Calls (pattern, flags, subject, start): a random pattern on the corpus string and on random subjects."""
     calls = []
@@ -1777,14 +1783,16 @@ def regex_extra() -> list[tuple[str, tuple[Arg, ...]]]:
     rng = random.Random(SEED)
     calls: list[tuple[str, tuple[Arg, ...]]] = []
     for pattern, subject in REGEX_FIXED:
-        for name in ("re_search", "re_match", "re_fullmatch"):
+        for name in ("re_search", "re_match", "re_fullmatch", "re_test"):
             calls.append((name, (pattern, b"", subject, 1)))
     for _ in range(6000):
         pattern, subject = random_pattern(rng), random_subject(rng)
         flags = b"".join(f for f in (b"i", b"m", b"s") if rng.random() < 0.2)
         calls.append(
             (
-                rng.choice(["re_search", "re_search", "re_match", "re_fullmatch"]),
+                rng.choice(
+                    ["re_search", "re_search", "re_match", "re_fullmatch", "re_test"]
+                ),
                 (pattern, flags, subject, 1),
             )
         )
@@ -2440,6 +2448,7 @@ SUITES: dict[str, list[Op]] = {
             regex_calls,
             lambda p, f, d, s: regex_run(p, f, d, s, "fullmatch"),
         ),
+        Op("re_test", regex_calls, regex_test),
         Op("re_findall", regex_op_calls, lambda p, f, d, n, _: regex_findall(p, f, d)),
         Op("re_split", regex_op_calls, lambda p, f, d, n, _: regex_split(p, f, d, n)),
         Op(

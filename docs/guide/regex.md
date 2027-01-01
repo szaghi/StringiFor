@@ -46,6 +46,7 @@ Limits, beyond which the pattern is a compile error and never a crash: groups ne
 
 | Method | Returns |
 |---|---|
+| `test(subject[, start])` | true if there is a match from the byte `start` (default 1), faster than `search` |
 | `search(subject[, start])` | the leftmost match from the byte `start` (default 1) |
 | `match(subject[, start])` | a match starting at `start` only |
 | `fullmatch(subject[, start])` | a match from `start` to the end of the subject |
@@ -57,6 +58,11 @@ Limits, beyond which the pattern is a compile error and never a crash: groups ne
 The subject is a `character` or a `string`. A match, `type(regex_match)`, has `found`, `span(group)` (the first and the
 last byte, `[0, -1]` for a group that did not match, `[p, p-1]` for an empty one at `p`), `group(group)` (its text, a not
 allocated string if the group did not match) and `groups()`; a group is a number (0 is the whole match) or a name.
+
+When the answer is only yes or no, as in a validation, use `test`: it stops at the first match and does not track the
+groups.
+
+<<< @/examples/snippets/regex_tour-test.f90
 
 <<< @/examples/snippets/regex_tour-all.f90
 
@@ -144,4 +150,4 @@ backtracking engine, as `(a*)*b` and `(a|aa)*c`, in up to 10⁵ bytes they do no
 constant (40 to 110 ns per byte on a desktop CPU). A backtracking engine does not finish them.
 
 The ranges of a set are sorted, merged and searched by bisection, so a set of 600 ranges costs at most twice as much per
-byte as a set of 6 (the same program checks it).
+byte as a set of 6 (the same program checks it). `test` takes about two thirds of the time of `search` on a pattern with a group.

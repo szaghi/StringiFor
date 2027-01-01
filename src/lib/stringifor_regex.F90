@@ -89,6 +89,7 @@ type :: regex
     procedure, pass(self) :: is_compiled !< Return true if the regex is compiled.
     procedure, pass(self) :: group_count !< Return the number of capturing groups.
     procedure, pass(self) :: group_index !< Return the number of a named group, 0 if there is none.
+    generic               :: test => test_character, test_string             !< Return true if there is a match.
     generic               :: search => search_character, search_string       !< Search the leftmost match.
     generic               :: match => match_character, match_string          !< Match at the start.
     generic               :: fullmatch => fullmatch_character, fullmatch_string !< Match the whole subject.
@@ -96,6 +97,8 @@ type :: regex
     generic               :: findall => findall_character, findall_string    !< Return the text of a group of all the matches.
     generic               :: split => split_character, split_string          !< Split the subject at the matches.
     generic               :: sub => sub_character, sub_string                !< Replace the matches.
+    procedure, pass(self), private :: test_character      !< Return true if there is a match in a character.
+    procedure, pass(self), private :: test_string         !< Return true if there is a match in a string.
     procedure, pass(self), private :: search_character    !< Search the leftmost match in a character.
     procedure, pass(self), private :: search_string       !< Search the leftmost match in a string.
     procedure, pass(self), private :: match_character     !< Match at the start of a character.
@@ -300,6 +303,50 @@ contains
     endif
   enddo
   endfunction group_index
+
+  pure function test_character(self, subject, start) result(matched)
+  !< Return true if the pattern matches somewhere in the subject, from the byte `start` (default 1).
+  !<
+  !< @note The same answer as `found` of [[regex:search_character]], faster: the search stops at the first match, wherever
+  !< it ends, and does not track the groups.
+  !<
+  !<```fortran
+  !< type(regex) :: re
+  !< logical     :: test_passed(4)
+  !< call re%compile('(\w+)@(\w+)')
+  !< test_passed(1) = re%test('write to ann@example')
+  !< test_passed(2) = .not.re%test('write to ann')
+  !< test_passed(3) = .not.re%test('ann@example', start=5)
+  !< call re%compile('(a|)*b')
+  !< test_passed(4) = re%test('aab').and..not.re%test('aac')
+  !< print '(L1)', all(test_passed)
+  !<```
+  !=> T <<<
+  class(regex),     intent(in)           :: self    !< The regex.
+  character(len=*), intent(in)           :: subject !< The subject.
+  integer,          intent(in), optional :: start   !< First byte of the search, default 1.
+  logical                                :: matched !< True if there is a match.
+  integer                                :: none(0) !< No slot of the groups.
+
+  call run_vm(self, subject, start, anchored=.false., full=.false., advance=.false., captures=.false., matched=matched, &
+              best=none)
+  endfunction test_character
+
+  pure function test_string(self, subject, start) result(matched)
+  !< Return true if the pattern matches somewhere in the subject, from the byte `start`; see [[regex:test_character]].
+  !<
+  !< @note The doctest is not necessary, this being tested by [[regex:test_character]].
+  class(regex),  intent(in)           :: self    !< The regex.
+  type(string),  intent(in)           :: subject !< The subject.
+  integer,       intent(in), optional :: start   !< First byte of the search, default 1.
+  logical                             :: matched !< True if there is a match.
+
+  if (allocated(subject%raw)) then
+    matched = self%test_character(subject%raw, start)
+  else
+    matched = self%test_character('', start)
+  endif
+  endfunction test_string
 
   pure function search_character(self, subject, start) result(found)
   !< Search the leftmost match in the subject, from the byte `start` (default 1).
@@ -831,7 +878,7 @@ contains
   endfunction name_index
 
   pure function run(self, subject, start, anchored, full, advance) result(found)
-  !< Run the Pike VM on the subject from the byte `start`.
+  !< Run the Pike VM on the subject from the byte `start` and return the match with its groups.
   !<
   !< `anchored`: the match must start at `start`; `full`: it must end at the end of the subject; `advance`: an empty match
   !< at `start` is not accepted (the search after an empty match, as Python's finditer, sub and split do).
@@ -842,16 +889,47 @@ contains
   logical,          intent(in)           :: full     !< The match must end at the end of the subject.
   logical,          intent(in)           :: advance  !< No empty match at start.
   type(regex_match)                      :: found    !< The match.
+  integer                                :: best(2 * (self%ngroups + 1) + self%nregs) !< Slots of the match.
+  integer                                :: g        !< Group counter.
+
+  call run_vm(self, subject, start, anchored, full, advance, captures=.true., matched=found%found, best=best)
+  if (.not.found%found) return
+  allocate(found%spans(2, 0:self%ngroups), found%texts(0:self%ngroups))
+  do g = 0, self%ngroups
+    if (best(2 * g + 1) > 0 .and. best(2 * g + 2) > 0) then
+      found%spans(:, g) = [best(2 * g + 1), best(2 * g + 2) - 1]
+      found%texts(g)%raw = subject(best(2 * g + 1):best(2 * g + 2) - 1)
+    else
+      found%spans(:, g) = [0, -1]
+    endif
+  enddo
+  found%names = self%names
+  endfunction run
+
+  pure subroutine run_vm(self, subject, start, anchored, full, advance, captures, matched, best)
+  !< Run the Pike VM on the subject from the byte `start` (see [[run]]).
+  !<
+  !< With `captures` false the threads carry only the loop registers, the VM stops as soon as a thread matches, whatever
+  !< its priority, and `best` is not set; `advance`, which needs the start of the match, is then ignored.
+  type(regex),      intent(in)           :: self     !< The regex.
+  character(len=*), intent(in)           :: subject  !< The subject.
+  integer,          intent(in), optional :: start    !< First byte of the search, default 1.
+  logical,          intent(in)           :: anchored !< The match must start at start.
+  logical,          intent(in)           :: full     !< The match must end at the end of the subject.
+  logical,          intent(in)           :: advance  !< No empty match at start.
+  logical,          intent(in)           :: captures !< Track the groups.
+  logical,          intent(out)          :: matched  !< True if there is a match.
+  integer,          intent(inout)        :: best(:)  !< Slots of the match.
   integer                                :: first    !< First byte of the search.
   integer                                :: n        !< Length of the subject.
   integer                                :: m        !< Size of the program.
   integer                                :: nslots   !< Capture slots and loop registers of a thread.
+  integer                                :: skipped  !< Capture slots left out of the threads.
   integer,      allocatable              :: cpc(:)   !< Instructions of the current threads.
   integer,      allocatable              :: npc(:)   !< Instructions of the next threads.
   integer,      allocatable              :: ccap(:,:) !< Slots of the current threads.
   integer,      allocatable              :: ncap(:,:) !< Slots of the next threads.
   integer,      allocatable              :: caps(:)  !< Slots of the thread being added.
-  integer,      allocatable              :: best(:)  !< Slots of the match.
   integer,      allocatable              :: mark(:)  !< Generation in which each instruction was added.
   integer,      allocatable              :: stack(:,:) !< Stack of the thread addition: (instruction or -slot, value).
   integer                                :: cn       !< Number of current threads.
@@ -863,29 +941,26 @@ contains
   integer(I4P)                           :: code     !< Code of the unit at i.
   integer                                :: t        !< Thread counter.
   integer                                :: pc       !< Instruction.
-  logical                                :: matched  !< True once a match is found.
   logical                                :: ok       !< The thread consumes the unit.
-  integer                                :: g        !< Group counter.
 
-  found%found = .false.
+  matched = .false.
   if (.not.self%compiled) return ! a regex not compiled matches nothing
   n = len(subject)
   first = 1 ; if (present(start)) first = max(1, start)
-  found%found = .false.
   if (first > n + 1) return
   m = size(self%op)
-  nslots = 2 * (self%ngroups + 1) + self%nregs
-  allocate(cpc(m), npc(m), ccap(nslots, m), ncap(nslots, m), caps(nslots), best(nslots), mark(m), stack(2, 3 * m + 3))
+  skipped = merge(0, 2 * (self%ngroups + 1), captures)
+  nslots = 2 * (self%ngroups + 1) + self%nregs - skipped
+  allocate(cpc(m), npc(m), ccap(nslots, m), ncap(nslots, m), caps(nslots), mark(m), stack(2, 3 * m + 3))
   mark = 0
   cgen = 1
   ngen = 1
   cn = 0
-  matched = .false.
   i = first
   do
     if (.not.matched .and. (.not.anchored .or. i == first)) then
       caps = 0
-      call add_thread(self, subject, stack, mark, caps, cpc, ccap, cn, cgen, 1, i)
+      call add_thread(self, subject, nslots, skipped, stack, mark, caps, cpc, ccap, cn, cgen, 1, i)
     endif
     len_unit = 1
     code = -1
@@ -907,6 +982,10 @@ contains
       select case (self%op(pc))
       case (OP_MATCH)
         if (full .and. i /= n + 1) cycle
+        if (.not.captures) then
+          matched = .true.
+          return
+        endif
         if (advance .and. i == first .and. ccap(1, t) == first) cycle ! an empty match where the search starts
         matched = .true.
         best = ccap(:, t)
@@ -925,7 +1004,7 @@ contains
       endselect
       if (ok) then
         caps = ccap(:, t)
-        call add_thread(self, subject, stack, mark, caps, npc, ncap, nn, ngen, pc + 1, i + len_unit)
+        call add_thread(self, subject, nslots, skipped, stack, mark, caps, npc, ncap, nn, ngen, pc + 1, i + len_unit)
       endif
     enddo
     if (i > n) exit
@@ -935,38 +1014,29 @@ contains
     cgen = ngen
     i = i + len_unit
   enddo
-  if (.not.matched) return
-  found%found = .true.
-  allocate(found%spans(2, 0:self%ngroups), found%texts(0:self%ngroups))
-  do g = 0, self%ngroups
-    if (best(2 * g + 1) > 0 .and. best(2 * g + 2) > 0) then
-      found%spans(:, g) = [best(2 * g + 1), best(2 * g + 2) - 1]
-      found%texts(g)%raw = subject(best(2 * g + 1):best(2 * g + 2) - 1)
-    else
-      found%spans(:, g) = [0, -1]
-    endif
-  enddo
-  found%names = self%names
-  endfunction run
+  endsubroutine run_vm
 
-  pure subroutine add_thread(self, subject, stack, mark, caps, list_pc, list_cap, count, gen, pc0, pos)
+  pure subroutine add_thread(self, subject, nslots, skipped, stack, mark, caps, list_pc, list_cap, count, gen, pc0, pos)
   !< Add to a list the threads reached from the instruction pc0 at the position pos, in priority order.
   !<
   !< The epsilon closure is followed with an explicit stack, so a long program never overflows the call stack. A
   !< negative entry restores a slot when the branch that set it is done.
   type(regex),      intent(in)    :: self       !< The regex.
   character(len=*), intent(in)    :: subject    !< The subject.
-  integer,          intent(inout) :: stack(:,:) !< Stack: (instruction or -slot, value).
-  integer,          intent(inout) :: mark(:)    !< Generation in which each instruction was added.
-  integer,          intent(inout) :: caps(:)    !< Slots of the thread being added, restored on exit.
-  integer,          intent(inout) :: list_pc(:)    !< Instructions of the list.
-  integer,          intent(inout) :: list_cap(:,:) !< Slots of the list.
+  integer,          intent(in)    :: nslots     !< Slots of a thread.
+  integer,          intent(in)    :: skipped    !< Capture slots left out of the threads: 0, or all of them.
+  integer,          intent(inout) :: stack(2, *) !< Stack: (instruction or -slot, value).
+  integer,          intent(inout) :: mark(*)    !< Generation in which each instruction was added.
+  integer,          intent(inout) :: caps(nslots) !< Slots of the thread being added, restored on exit.
+  integer,          intent(inout) :: list_pc(*) !< Instructions of the list.
+  integer,          intent(inout) :: list_cap(nslots, *) !< Slots of the list.
   integer,          intent(inout) :: count      !< Threads in the list.
   integer,          intent(in)    :: gen        !< Generation of the list.
   integer,          intent(in)    :: pc0        !< First instruction.
   integer,          intent(in)    :: pos        !< Position.
   integer                         :: sp         !< Stack pointer.
   integer                         :: q          !< Instruction.
+  integer                         :: slot       !< Slot.
 
   sp = 1
   stack(:, 1) = [pc0, 0]
@@ -987,11 +1057,14 @@ contains
       sp = sp + 1 ; stack(:, sp) = [self%arg2(q), 0]
       sp = sp + 1 ; stack(:, sp) = [self%arg1(q), 0]
     case (OP_SAVE, OP_MARK)
-      sp = sp + 1 ; stack(:, sp) = [-(self%arg1(q) + 1), caps(self%arg1(q) + 1)]
-      caps(self%arg1(q) + 1) = pos
+      slot = self%arg1(q) + 1 - skipped
+      if (slot > 0) then
+        sp = sp + 1 ; stack(:, sp) = [-slot, caps(slot)]
+        caps(slot) = pos
+      endif
       sp = sp + 1 ; stack(:, sp) = [q + 1, 0]
     case (OP_CHECK)
-      if (caps(self%arg1(q) + 1) == pos) then
+      if (caps(self%arg1(q) + 1 - skipped) == pos) then
         sp = sp + 1 ; stack(:, sp) = [self%arg2(q), 0]
       else
         sp = sp + 1 ; stack(:, sp) = [self%arg3(q), 0]

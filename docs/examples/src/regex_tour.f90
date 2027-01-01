@@ -19,6 +19,10 @@ print '(L1,1X,A,1X,2I3)', m%found, m%group(0)//'', m%span(0)
 print '(A,1X,A)', m%group('user')//'', m%group('host')//''
 !endregion search
 
+!region test
+print '(2L2)', re%test('ann@example.org'), re%test('ann at example')
+!endregion test
+
 !region all
 all = re%finditer('write to ann@example.org or bob@test.net')
 do i = 1, size(all)

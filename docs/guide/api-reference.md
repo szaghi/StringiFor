@@ -201,6 +201,7 @@ call write_lines(unit, lines[, form][, iostat][, iomsg])
 | Method of `regex` | Returns | Description |
 |--------|---------|-------------|
 | `compile(pattern[, flags][, iostat][, iomsg])` | (subroutine) | Compile a pattern; flags `i`, `m`, `s`; the error position in `iostat` |
+| `test(subject[, start])` | `logical` | True if there is a match from the byte `start`; faster than `search`, no groups |
 | `search(subject[, start])` | `regex_match` | Leftmost match from the byte `start` |
 | `match(subject[, start])` | `regex_match` | Match starting at `start` |
 | `fullmatch(subject[, start])` | `regex_match` | Match from `start` to the end |

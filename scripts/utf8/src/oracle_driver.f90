@@ -347,13 +347,17 @@ do
     tokens = str_list(arg(2))
     call strsort(tokens)
     call put_null_list(tokens)
-  case ('re_search', 're_match', 're_fullmatch') ! pattern, flags, subject, start
+  case ('re_search', 're_match', 're_fullmatch', 're_test') ! pattern, flags, subject, start
     call re%compile(raw(s), flags=unhex(arg(3)), iostat=status)
     if (status /= 0) then
       write(output_unit, '(a)') 'E'
       cycle
     endif
     t = unhex(arg(4))
+    if (arg(1) == 're_test') then
+      call put_logical(re%test(t, start=int_arg(5)))
+      cycle
+    endif
     select case (arg(1))
     case ('re_search')
       found = re%search(t, start=int_arg(5))

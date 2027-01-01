@@ -5,6 +5,7 @@
 !< constant. Exits with status 1 if, for some pattern, the largest time per byte is more than 4 times the smallest, or
 !< if one search of 10**5 bytes takes more than 2 seconds. Then compares a class of 600 disjoint ranges with one of 6
 !< (issue #56, step 1.1): the ranges are searched by bisection, so it may cost at most 2 times as much per byte.
+!< Last, `test`, which does not track the groups, must be faster than `search` (step 1.2).
 program regex_scaling
 use, intrinsic :: iso_fortran_env, only : int64, output_unit, real64
 use stringifor, only : from_codepoints, regex, regex_match, string
@@ -19,6 +20,7 @@ integer                      :: k           !< Pattern counter.
 integer                      :: s           !< Size counter.
 integer                      :: status      !< Exit status.
 real(real64)                 :: few         !< Time per byte (ns) of a class of 6 ranges.
+real(real64)                 :: yes_no      !< Time per byte (ns) of a search by test, which does not track the groups.
 real(real64)                 :: many        !< Time per byte (ns) of a class of 600 ranges.
 
 status = 0
@@ -42,6 +44,12 @@ if (many > 2 * few) then
   write(output_unit, '(a)') 'regex_scaling: the time to test a class grows too fast with its ranges'
   status = 1
 endif
+yes_no = best_time(trim(PATTERNS(5)), SIZES(3), by_test=.true.) / SIZES(3) * 1.e9_real64
+write(output_unit, '(a,",",i0,",",f10.3)') trim(PATTERNS(5))//' by test', SIZES(3), yes_no
+if (yes_no >= per_byte(3)) then ! per_byte holds the last pattern, this one
+  write(output_unit, '(a)') 'regex_scaling: test is not faster than search'
+  status = 1
+endif
 if (status /= 0) error stop 1
 
 contains
@@ -60,10 +68,11 @@ contains
   pattern = pattern//']+b'
   endfunction ranges_class
 
-  function best_time(pattern, n) result(best)
+  function best_time(pattern, n, by_test) result(best)
   !< Best of 3 times of searching the pattern in n bytes 'a...a!', which it does not match (s).
   character(len=*), intent(in) :: pattern !< Pattern.
   integer,          intent(in) :: n       !< Bytes.
+  logical,          intent(in), optional :: by_test !< Search with test instead of search.
   real(real64)                 :: best    !< Time (s).
   type(regex)                  :: re      !< The regex.
   type(regex_match)            :: found   !< The match.
@@ -79,7 +88,11 @@ contains
   best = huge(1._real64)
   do r = 1, 3
     call system_clock(t0)
-    found = re%search(subject)
+    if (present(by_test)) then
+      found%found = re%test(subject)
+    else
+      found = re%search(subject)
+    endif
     call system_clock(t1)
     best = min(best, real(t1 - t0, real64) / real(rate, real64))
   enddo
