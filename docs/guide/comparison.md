@@ -116,20 +116,35 @@ more syntax and is usually faster; `regex` needs no C library and cannot be made
 | Unicode properties `\p{...}` | in the ECMAScript dialect: categories, scripts, the main binary properties | yes, more of them |
 | Largest count in `{m,n}` | 1000 | 65535 |
 
-Times in microseconds of the two in the same program, a JSON Schema validator, which needs only a yes or no (gfortran 16.2
-`-O2`, PCRE2 without its just-in-time compiler, best of 5 runs):
+<!-- regex-times:begin -->
+| Time in microseconds | StringiFor 1.13.0 | StringiFor now | PCRE2 | PCRE2, checking UTF-8 |
+|---|---|---|---|---|
+| search `foo`, at the end of 12 kB | 94 | 0.68 | 0.088 | 2.3 |
+| search `[fg]oo`, same text | 105 | 2.2 | 3.9 | 6.1 |
+| search `^\p{L}+$`, same text, no match | 71 | 0.14 | 0.051 | 2.2 |
+| search `(a*)*b`, same text, no match | 220 | 0.58 | 3.9 | 6.1 |
+| search `[a-z]+[0-9]`, same text, no match | 283 | 289 | 160 | 164 |
+| search `foo` in `xfoox` | 0.086 | 0.08 | 0.033 | 0.037 |
+| search `^[A-Za-z_][A-Za-z0-9_-]*$` in 17 bytes | 0.44 | 0.3 | 0.039 | 0.047 |
+| search `^([a-z]+):([0-9]+)$` in `abc:123` | 0.17 | 0.13 | 0.05 | 0.053 |
+| compile `foo` | 0.2 | 0.31 | 0.11 |  |
+| compile `^([a-z]+):([0-9]+)$` | 1.0 | 1.3 | 0.49 |  |
+| compile `^\p{L}+$` | 11 | 0.54 | 0.16 |  |
+<!-- regex-times:end -->
 
-| | StringiFor | PCRE2 |
-|---|---|---|
-| compile a short pattern | 0.27 to 0.52 | 0.20 to 0.58 |
-| compile `^([a-z]+):([0-9]+)$` | 1.10 | 0.57 |
-| compile `^\p{L}+$`, a set of hundreds of ranges | 11.5 | 0.27 |
-| search a short string | 0.05 to 0.18 | 0.10 to 0.13 |
-| search `^[A-Za-z_][A-Za-z0-9_-]*$` in 17 bytes | 0.45 | 0.12 |
-| search `foo`, at the end of 12 kB | 97 | 2.3 |
+<p align="center"><img src="./images/regex_pcre2.svg" alt="time of eight searches with StringiFor 1.13.0, StringiFor now and PCRE2, on a logarithmic scale: on the long text StringiFor was 27 to 1400 times slower in four of the five searches and is now between 8 times slower and 7 times faster"></p>
 
-So: PCRE2 for long texts and trusted patterns, or for its syntax; `regex` for patterns that come from somebody else, for
-validation, and when one dependency less matters.
+Both decide first whether they have to run: they jump to a byte that can start a match, and stop if a byte that every match
+needs is not there. Version 1.13.0 did not, and that was most of the difference. When the engine has to read the whole
+text, as for `[a-z]+[0-9]`, PCRE2 takes about half the time. On short strings it takes an eighth to two fifths, but both take less than
+a microsecond. By default PCRE2 also checks that the text is valid UTF-8 at each search, which `regex` does not need: an
+ill-formed byte is a unit of its own.
+
+Measured with gfortran 16.2 `-O2` and PCRE2 10.50 without its just-in-time compiler, on one core of an Intel i9-13900KF, best of 9
+runs, by `scripts/utf8/src/regex_pcre2.f90` and `scripts/utf8/pcre2_times.c`.
+
+So: PCRE2 for its syntax, or when microseconds count; `regex` for patterns that come from somebody else, for validation, and when one
+dependency less matters.
 
 ## References
 
