@@ -2,8 +2,23 @@
 
 ## Prerequisites
 
-A Fortran 2008+ compliant compiler is required. The CI tests GNU gfortran 16.2 (tests, coverage, documentation
-examples), 14.2 (doctests, UTF-8 harness) and 14 on macOS, and Intel ifx.
+A Fortran 2008+ compliant compiler is required. These are tested:
+
+| Compiler | Library and tests | Oracle of the regular expressions | Where |
+|---|---|---|---|
+| GNU gfortran 16.2 | pass | pass | CI: tests, coverage, documentation examples, UTF-8 harness |
+| GNU gfortran 15 | pass | pass | CI, `gfortran=15` of conda-forge |
+| GNU gfortran 14 | pass | not run | CI, on macOS |
+| Intel ifx 2026.1, 2026.2 | pass | pass | CI for the tests, by hand for the oracle |
+| LLVM flang 22 | pass | pass | CI, `flang=22` of conda-forge |
+| NVIDIA nvfortran 26.9 | not run | pass | by hand |
+| LFortran 0.71 | 197 of 198 | pass | CI, with the failures listed in `scripts/ci/lfortran-known-failures.txt` |
+| NAG nagfor | not tested | not tested | |
+
+The oracle compares the regular expressions with Python and Node.js on about 57,000 calls. To check another compiler run
+`fobis fetch`, then `FC=<compiler> bash scripts/ci/compiler.sh`: it builds the library, runs the tests and the oracle.
+LFortran needs `FFLAGS='--cpp --realloc-lhs-arrays' DEFINES=-DPENF_R16P`. A program built with flang 22 can need a
+larger stack than the usual 8 MB (`ulimit -s unlimited`): one of the tests does.
 
 ::: warning gfortran 14.3 or newer for reading strings
 gfortran 13.3 and 14.2 (the versions tested) end a list-directed read into a `string` with an error:

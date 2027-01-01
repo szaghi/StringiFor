@@ -1091,7 +1091,7 @@ contains
   do
     if (.not.matched .and. (.not.anchored .or. i == first)) then
       caps = 0
-      call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(1, cur), list_cap(1, 1, cur), &
+      call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(:, cur), list_cap(:, :, cur), &
                       cn, cgen, 1, i)
     endif
     len_unit = 1
@@ -1154,8 +1154,8 @@ contains
         else
           caps = list_cap(:, t, cur)
         endif
-        call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(1, nxt), &
-                        list_cap(1, 1, nxt), nn, ngen, pc + 1, i + len_unit)
+        call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(:, nxt), &
+                        list_cap(:, :, nxt), nn, ngen, pc + 1, i + len_unit)
       endif
     enddo
     if (i > n) exit

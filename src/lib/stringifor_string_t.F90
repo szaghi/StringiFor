@@ -2697,6 +2697,8 @@ contains
    character(len=:), allocatable          :: tempname !< Safe temporary name.
    character(len=:), allocatable          :: tempdir  !< Directory of the temporary file.
    integer(I4P)                           :: tempunit !< Unit of temporary file.
+   integer                                :: exitstat !< Exit status of ls, not used.
+   integer                                :: cmdstat  !< Status of the command line, not used.
    integer                                :: length   !< Length of the TMPDIR environment variable.
    integer                                :: status   !< Status of the TMPDIR environment variable.
 
@@ -2713,8 +2715,9 @@ contains
       tempdir = '/tmp/'
    endif
    tempname = self%tempname(prefix='stringifor-glob-', path=tempdir)
+   ! ls fails when nothing matches: flang stops the program on a failed command if cmdstat is not present
    call execute_command_line('ls -1d -- '//shell_escape(trim(adjustl(pattern)))//' > '//shell_escape(tempname)// &
-                             ' 2> /dev/null')
+                             ' 2> /dev/null', exitstat=exitstat, cmdstat=cmdstat)
    call tempfile%read_file(file=tempname)
    if (tempfile%len_trim()>0) call tempfile%split(sep=new_line('a'), tokens=list)
    if (.not.allocated(list)) allocate(list(0)) ! no matches

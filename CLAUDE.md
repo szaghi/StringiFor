@@ -65,7 +65,7 @@ image (gfortran 16.2, FoBiS, formal), where `ci.yml` (coverage), `docs.yml`, `fp
 tests declared in `fpm.toml`), `docs-examples.yml` (`docs_examples = docs/examples`) and `doctests-sync.yml`
 (`doctests_sync = src/tests`: `scripts/sync_doctests.sh` must leave `src/tests` unchanged; it needs `cpp` on `PATH`:
 without it, in a bare `ubuntu:24.04` container, the regenerated copies differ from the tracked ones in whitespace,
-mechanism not traced) run. The project-owned `utf8-harness.yml` runs in the same image.
+mechanism not traced) run. The project-owned `utf8-harness.yml` runs in the same image; the project-owned `compilers.yml` runs `scripts/ci/compiler.sh` (library, tests, oracle of the regular expressions) with gfortran 15 and flang 22 of conda-forge.
 
 ```bash
 # After fobis build, run all test executables

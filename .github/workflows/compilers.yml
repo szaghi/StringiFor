@@ -1,0 +1,50 @@
+name: Compilers
+
+# Project-owned workflow (not managed by `fobis scaffold`), issue #56: the library, its tests and the oracle of the
+# regular expressions with compilers that the toolchain images of the other workflows do not have, from conda-forge.
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compiler:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gfortran 15
+            fc: gfortran
+            packages: gfortran=15
+          - name: flang 22
+            fc: flang
+            packages: flang=22 flang-rt_linux-64=22
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Install FoBiS and fetch the dependencies
+      run: |
+        pipx install FoBiS.py
+        fobis fetch
+
+    - name: Install the compiler
+      # the runtime library of flang is in the directory of another target triple, where flang does not look
+      run: |
+        "$CONDA/bin/conda" create -y -q -p "$RUNNER_TEMP/fc" --override-channels -c conda-forge ${{ matrix.packages }}
+        lib=$RUNNER_TEMP/fc/lib
+        rt=$(find "$lib/clang" -name 'libflang_rt.runtime.so' -printf '%h' 2> /dev/null || true)
+        echo "$RUNNER_TEMP/fc/bin" >> "$GITHUB_PATH"
+        echo "LD_LIBRARY_PATH=$lib${rt:+:$rt}" >> "$GITHUB_ENV"
+        echo "FFLAGS=${rt:+-L$rt}" >> "$GITHUB_ENV"
+
+    - name: Build, run the tests and the oracle
+      run: FC=${{ matrix.fc }} bash scripts/ci/compiler.sh
