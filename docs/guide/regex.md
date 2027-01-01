@@ -22,7 +22,7 @@ Python would find first, and on the syntax it supports it gives the same results
 
 | Flag | Meaning |
 |---|---|
-| `i` | ASCII letters match regardless of case |
+| `i` | letters match regardless of case: the ASCII ones, or all those of Unicode in the [ECMAScript dialect](#dialects) |
 | `m` | multiline: `^` and `$` also match at the start and the end of every line |
 | `s` | the dot also matches a line feed |
 
@@ -70,6 +70,7 @@ The differences from the Python dialect, whose syntax is the one of [Syntax](#sy
 | `$` | end of the subject, or before a line feed ending it | end of the subject only |
 | `^`, `$` with `m` | lines end with a line feed | lines end with LF, CR, U+2028 or U+2029 |
 | `.` | any character but LF | any character but LF, CR, U+2028 and U+2029 (any with `s`) |
+| flag `i` | ASCII letters | Unicode simple case folding: `σ` matches `Σ` and `ς`, `k` the kelvin sign U+212A; in sets and properties too |
 | `\s` | `[ \t\n\r\f\v]` | the same, U+00A0, U+FEFF, U+2028, U+2029 and the other Unicode spaces (category Zs) |
 | `\B` in an empty subject | does not match | matches |
 | a character by its code | `\uXXXX`, `\UXXXXXXXX` | `\uXXXX`, `\u{X...}`, a surrogate pair `\uD83D\uDE00` |
@@ -209,7 +210,8 @@ recursion, conditionals, scoped flags `(?i:...)`, octal escapes. These are the f
 The regexes work on units, as the rest of the library: a well-formed UTF-8 sequence is one character, a byte that is
 not part of one is one unit of its own. So `.` and `[^a]` match a whole `é` or `😀`, a range `[à-ÿ]` compares
 codepoints, and an ill-formed byte is matched by `.`, by a negated set and by `\xHH`. Positions are always in bytes, so
-`span` can slice `raw`. Case folding (`i`) and the classes `\d \w \s` are ASCII, as with Python's `re.ASCII`.
+`span` can slice `raw`. Case folding (`i`) and the classes `\d \w \s` are ASCII, as with Python's `re.ASCII`; in the
+ECMAScript dialect `i` and `\s` know Unicode, `\d` and `\w` stay ASCII.
 
 ## Matches and empty matches
 

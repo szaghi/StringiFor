@@ -2008,6 +2008,18 @@ ECMA_ATOMS = [
     b"[\\P{Lu}]",
     b"[^\\P{Lu}a]",
     b"[\\p{P}\\p{Nd}]",
+    *(c.encode() for c in "sK\u017f\u212a\u03c3\u03c2\u0416\u0436\u1e9e\u00df\u0130\u0131\u01c5\u01c6"),
+    "[\u03b1-\u03c9]".encode(),
+    "[^\u0436]".encode(),
+    "[\u0410-\u042f]".encode(),
+    b"[^s]",
+    b"[^\\W]",
+    b"[\\W_]",
+    b"[j-l]",
+    b"\\p{Ll}",
+    b"\\P{Ll}",
+    b"[^\\P{Ll}]",
+    b"[^\\p{Lu}]",
 ]
 # what the flag u rejects, and a few well-formed neighbours
 ECMA_STRICT = [
@@ -2093,8 +2105,9 @@ ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
     b"\n",
     b"\r",
     *(chr(code).encode() for code in (0x2028, 0x2029, 0x85, 0xA0, 0xFEFF, 0x3000)),
+    *(c.encode() for c in "sSkK\u017f\u212a\u00c9\u03a3\u03c3\u03c2\u0416\u0436\u1e9e\u00df\u0130\u0131\u01c5"),
 ]
-ECMA_FLAGS = [b"m", b"s"]
+ECMA_FLAGS = [b"m", b"s", b"i"]
 ECMA_MALFORMED = [b"(", b")", b"[", b"\\", b"{", b"}", b"]", b"*", b"a{2,1}", b"\\q"]
 ECMA_CALLS = 20000  # random calls
 ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
@@ -2111,6 +2124,11 @@ ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"^b", b"m", "a\u2029b".encode()),
     (b"a$", b"m", "a\u2028b".encode()),
     (b"\\B", b"", b""),
+    *(
+        (pattern, b"i", subject.encode())
+        for pattern in (b"[^\\p{Lu}]", b"\\P{Lu}", b"[^\\P{Lu}]", b"\\w", b"\\W", b"[^\\W]", b"\\bx", b"x\\b")
+        for subject in ("\u00df", "\u1e9e", "\u017f", "\u212a", "x", "\u01c5", "1", "\u017fx", "x\u212a")
+    ),
     *(
         (pattern, b"", subject)
         for pattern in (
@@ -2190,10 +2208,10 @@ def ecma_schema_cases() -> list[tuple[bytes, bytes, bool]]:
     return found
 
 
-def ecma_extra() -> list[tuple[str, tuple[Arg, ...]]]:
+def ecma_extra(seed: int = SEED) -> list[tuple[str, tuple[Arg, ...]]]:
     """The fixed cases, the random patterns, on random subjects and on corpus strings, and the JSON Schema cases."""
-    rng = random.Random(SEED)
-    corpus = [data for _, data in cases(SEED, RANDOM) if len(data) <= ECMA_MAX_SUBJECT]
+    rng = random.Random(seed)
+    corpus = [data for _, data in cases(seed, RANDOM) if len(data) <= ECMA_MAX_SUBJECT]
     hows = ("ecma_search", "ecma_match", "ecma_fullmatch", "ecma_test")
     calls: list[tuple[str, tuple[Arg, ...]]] = []
     for pattern, flags, subject in ECMA_FIXED:
@@ -2938,7 +2956,7 @@ def generate(suite: str, seed: int, n_random: int) -> list[tuple[str, tuple[Arg,
         for op in SUITES[suite]:
             calls.extend((op.name, args) for args in op.args(data, rng))
     if suite in EXTRA:
-        calls.extend(EXTRA[suite]())
+        calls.extend(ecma_extra(seed) if suite == "regex-ecma" else EXTRA[suite]())
     return calls
 
 

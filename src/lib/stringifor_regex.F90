@@ -12,7 +12,8 @@ module stringifor_regex
 use, intrinsic :: iso_fortran_env, only : error_unit
 use penf, only : I4P
 use stringifor_string_t, only : CK, string
-use stringifor_unicode_tables, only : GC_RADIX, GENERAL_CATEGORY_MASKS, GENERAL_CATEGORY_NAMES, GENERAL_CATEGORY_RUNS
+use stringifor_unicode_tables, only : CASE_FOLD_RUNS, CASE_FOLD_SIMPLE, GC_RADIX, GENERAL_CATEGORY_MASKS, &
+                                      GENERAL_CATEGORY_NAMES, GENERAL_CATEGORY_RUNS, in_ranges, simple_case_fold
 use stringifor_utf8, only : utf8_decode
 
 implicit none
@@ -61,6 +62,7 @@ integer, parameter :: OP_ANYLT = 13 !< Match any unit but the line terminators o
 integer, parameter :: OP_RESET = 14 !< Clear the slots arg1 to arg2: the groups of a new iteration (ECMAScript).
 integer, parameter :: OP_ENTER = 15 !< Start an iteration that may be empty: no progress so far (ECMAScript).
 integer, parameter :: OP_LEAVE = 16 !< End that iteration: refuse it if it made no progress (ECMAScript).
+integer, parameter :: OP_CHARU = 17 !< Match a unit whose simple case folding is arg1 (ECMAScript).
 
 ! assertions
 integer, parameter :: AS_BOT = 1    !< \A, and ^ without m: start of the subject.
@@ -74,6 +76,8 @@ integer, parameter :: AS_NWORDB = 7 !< \B: not a word boundary, false in an empt
 integer, parameter :: AS_EMBOL = 8  !< ^ with m: start of a line.
 integer, parameter :: AS_EMEOL = 9  !< $ with m: end of a line.
 integer, parameter :: AS_ENWORDB = 10 !< \B: not a word boundary.
+integer, parameter :: AS_IWORDB = 11  !< \b with i: U+017F and U+212A, which fold to s and k, are word characters too.
+integer, parameter :: AS_INWORDB = 12 !< \B with i.
 
 ! nodes of the syntax tree
 integer, parameter :: N_EMPTY = 1  !< Nothing.
@@ -211,7 +215,8 @@ contains
   subroutine compile(self, pattern, flags, iostat, iomsg, category, dialect)
   !< Compile a pattern.
   !<
-  !< `flags` holds the letters of the flags: `i` (ASCII case ignored), `m` (multiline: `^` and `$` at the line ends), `s`
+  !< `flags` holds the letters of the flags: `i` (case ignored, ASCII only in the Python dialect), `m` (multiline: `^` and
+  !< `$` at the line ends), `s`
   !< (the dot matches LF too); they can also start the pattern, as `(?im)`. On a malformed pattern `iostat` is the byte
   !< position of the error and `iomsg` says what it is, and the regex is left not compiled; without `iostat` the program
   !< stops with that message. `category` tells the malformed patterns (`RE_SYNTAX`) from those above a limit (`RE_LIMIT`)
@@ -291,7 +296,7 @@ contains
   !< type(regex_match) :: m
   !< integer           :: category
   !< integer           :: iostat
-  !< logical           :: test_passed(8)
+  !< logical           :: test_passed(10)
   !< call re%compile('(?:(a)|b)*')
   !< m = re%search('ab')
   !< test_passed(1) = all(m%span(1)==[1, 1])
@@ -311,6 +316,10 @@ contains
   !< test_passed(7) = re%test(char(195)//char(137)//'1').and..not.re%test(char(195)//char(169)//'1') ! U+00C9, U+00E9
   !< call re%compile(char(92)//'p{letter}', dialect=RE_ECMASCRIPT, iostat=iostat, category=category)
   !< test_passed(8) = iostat==1.and.category==RE_SYNTAX
+  !< call re%compile('^'//char(207)//char(131)//'$', flags='i', dialect=RE_ECMASCRIPT)
+  !< test_passed(9) = re%test(char(206)//char(163)).and.re%test(char(207)//char(130)) ! U+03A3 and U+03C2 for U+03C3
+  !< call re%compile('^'//char(207)//char(131)//'$', flags='i')
+  !< test_passed(10) = .not.re%test(char(206)//char(163)) ! ASCII only in the Python dialect
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
@@ -1115,6 +1124,15 @@ contains
         ok = i <= n .and. code == self%arg1(pc)
       case (OP_CHARI)
         ok = i <= n .and. fold(code) == self%arg1(pc)
+      case (OP_CHARU)
+        ok = i <= n
+        if (ok) then
+          if (code < 128) then
+            ok = fold(code) == self%arg1(pc)
+          else
+            ok = simple_case_fold(code) == self%arg1(pc)
+          endif
+        endif
       case (OP_ANY)
         ok = i <= n .and. code /= 10
       case (OP_ANYLT)
@@ -1282,6 +1300,9 @@ contains
   case (AS_WORDB, AS_NWORDB, AS_ENWORDB) ! \b and, in Python, \B do not hold in an empty subject
     holds = is_word(subject, pos - 1) .neqv. is_word(subject, pos)
     if (kind /= AS_WORDB) holds = .not.holds .and. (n > 0 .or. kind == AS_ENWORDB)
+  case (AS_IWORDB, AS_INWORDB)
+    holds = ((is_word(subject, pos - 1) .or. ends_word_sign(subject(1:pos-1))) .neqv. &
+             (is_word(subject, pos) .or. starts_word_sign(subject(pos:)))) .eqv. kind == AS_IWORDB
   case (AS_EMBOL)
     holds = pos == 1
     if (.not.holds) holds = subject(pos-1:pos-1) == achar(10) .or. subject(pos-1:pos-1) == achar(13)
@@ -1302,6 +1323,26 @@ contains
 
   separator = bytes(1:2) == char(226)//char(128) .and. (bytes(3:3) == char(168) .or. bytes(3:3) == char(169))
   endfunction is_line_separator
+
+  pure function starts_word_sign(text) result(word)
+  !< Return true if the text starts with U+017F (long s) or U+212A (kelvin sign), word characters when the case is ignored.
+  character(len=*), intent(in) :: text !< Text.
+  logical                      :: word !< True if so.
+
+  word = .false.
+  if (len(text) >= 2) word = text(1:2) == char(197)//char(191)
+  if (.not.word .and. len(text) >= 3) word = text(1:3) == char(226)//char(132)//char(170)
+  endfunction starts_word_sign
+
+  pure function ends_word_sign(text) result(word)
+  !< Return true if the text ends with U+017F or U+212A (see [[starts_word_sign]]).
+  character(len=*), intent(in) :: text !< Text.
+  logical                      :: word !< True if so.
+
+  word = .false.
+  if (len(text) >= 2) word = text(len(text)-1:) == char(197)//char(191)
+  if (.not.word .and. len(text) >= 3) word = text(len(text)-2:) == char(226)//char(132)//char(170)
+  endfunction ends_word_sign
 
   pure function is_word(subject, pos) result(word)
   !< Return true if the byte at pos is an ASCII word character, letter, digit or underscore (false outside).
@@ -2358,10 +2399,10 @@ contains
   endif
   select case (p%pattern(p%ip+1:p%ip+1))
   case ('b')
-    call new_node(p, node, N_ASSERT, AS_WORDB)
+    call new_node(p, node, N_ASSERT, merge(AS_IWORDB, AS_WORDB, p%ecma .and. p%nocase))
     p%ip = p%ip + 2
   case ('B')
-    call new_node(p, node, N_ASSERT, merge(AS_ENWORDB, AS_NWORDB, p%ecma))
+    call new_node(p, node, N_ASSERT, merge(merge(AS_INWORDB, AS_ENWORDB, p%nocase), AS_NWORDB, p%ecma))
     p%ip = p%ip + 2
   case ('A')
     call new_node(p, node, N_ASSERT, AS_BOT)
@@ -2377,13 +2418,13 @@ contains
     call new_class(p, set)
     call add_property(p, neg)
     if (p%error /= 0) return
-    p%class_negated(set) = neg
+    call negate_escape(p, set, neg)
     call close_class(p, set)
     call new_node(p, node, N_CLASS, set)
   case ('d', 'D', 'w', 'W', 's', 'S')
     call new_class(p, set)
     call add_escape_class(p, p%pattern(p%ip+1:p%ip+1), neg)
-    p%class_negated(set) = neg
+    call negate_escape(p, set, neg)
     call close_class(p, set)
     call new_node(p, node, N_CLASS, set)
     p%ip = p%ip + 2
@@ -2397,6 +2438,23 @@ contains
     call new_node(p, node, N_LIT, int(code))
   endselect
   endsubroutine parse_escape
+
+  pure subroutine negate_escape(p, set, negated)
+  !< Negate, if asked, the class of an escape as `\W` outside brackets.
+  !<
+  !< In ECMAScript with flag i the complement is taken first and its other cases are added after: `\P{Lu}` matches A too,
+  !< because it matches a.
+  type(parser), intent(inout) :: p       !< Parser.
+  integer,      intent(in)    :: set     !< The class.
+  logical,      intent(in)    :: negated !< Negate it.
+
+  if (.not.negated) return
+  if (p%ecma .and. p%nocase) then
+    call add_complement(p, p%class_first(set))
+  else
+    p%class_negated(set) = .true.
+  endif
+  endsubroutine negate_escape
 
   pure subroutine escape_code(p, code)
   !< Parse the escape of a single unit at p%ip (the backslash) and move after it.
@@ -2624,6 +2682,10 @@ contains
     call add_range(p, 65_I4P, 90_I4P)
     call add_range(p, 95_I4P, 95_I4P)
     call add_range(p, 97_I4P, 122_I4P)
+    if (p%ecma .and. p%nocase) then ! they fold to s and k: in \w, and so not in \W
+      call add_range(p, 383_I4P, 383_I4P)
+      call add_range(p, 8490_I4P, 8490_I4P)
+    endif
   case ('s', 'S')
     call add_range(p, 9_I4P, 13_I4P)
     call add_range(p, 32_I4P, 32_I4P)
@@ -2739,14 +2801,18 @@ contains
   endsubroutine add_complement
 
   pure subroutine close_class(p, k)
-  !< Finish the class k: with flag i, add the other case of the ASCII letters it holds; then sort and merge its ranges.
+  !< Finish the class k: with flag i, add the other case of the letters it holds, ASCII only in the Python dialect; then
+  !< sort and merge its ranges.
   type(parser), intent(inout) :: p !< Parser.
   integer,      intent(in)    :: k !< The class.
   integer                     :: r !< Counter.
   integer(I4P)                :: lo !< First code of an overlap.
   integer(I4P)                :: hi !< Last code of an overlap.
 
-  if (p%nocase) then
+  if (p%nocase .and. p%ecma) then
+    call add_foldings(p, k, from_source=.true.)
+    call add_foldings(p, k, from_source=.false.)
+  elseif (p%nocase) then
     do r = p%class_first(k), p%class_last(k)
       lo = max(p%ranges(1, r), 65_I4P)
       hi = min(p%ranges(2, r), 90_I4P)
@@ -2758,6 +2824,61 @@ contains
   endif
   call normalize_ranges(p, k)
   endsubroutine close_class
+
+  pure subroutine add_foldings(p, k, from_source)
+  !< Add to the class k the folding of each codepoint it holds (from_source), or each codepoint whose folding it holds:
+  !< one pass of each, in this order, adds all the other cases, because a folding folds to itself.
+  type(parser), intent(inout) :: p           !< Parser.
+  integer,      intent(in)    :: k           !< The class.
+  logical,      intent(in)    :: from_source !< Add the foldings of the members, else the members' sources.
+  integer(I4P), allocatable   :: members(:,:) !< Ranges of the class, sorted and disjoint.
+
+  call normalize_ranges(p, k)
+  members = p%ranges(:, p%class_first(k):p%class_last(k))
+  call add_run_foldings(p, members, CASE_FOLD_RUNS, from_source)
+  call add_run_foldings(p, members, CASE_FOLD_SIMPLE, from_source)
+  endsubroutine add_foldings
+
+  pure subroutine add_run_foldings(p, members, runs, from_source)
+  !< Add the foldings, or the sources, of a table of runs (see [[add_foldings]]).
+  type(parser), intent(inout) :: p           !< Parser.
+  integer(I4P), intent(in)    :: members(:,:) !< Ranges of the class, sorted and disjoint.
+  integer(I4P), intent(in)    :: runs(:,:)   !< Simple foldings: runs [first, last, stride, delta].
+  logical,      intent(in)    :: from_source !< Add the foldings of the members, else the members' sources.
+  integer(I4P)                :: source      !< A codepoint with a folding.
+  integer(I4P)                :: folded      !< Its folding.
+  integer                     :: r           !< Counter.
+
+  do r = 1, size(runs, dim=2)
+    do source = runs(1, r), runs(2, r), runs(3, r)
+      folded = source + runs(4, r)
+      if (from_source) then
+        if (in_ranges(source, members)) call add_range(p, folded, folded)
+      else
+        if (in_ranges(folded, members)) call add_range(p, source, source)
+      endif
+    enddo
+  enddo
+  endsubroutine add_run_foldings
+
+  pure function has_cases(code) result(cased)
+  !< Return true if other codepoints have the same simple case folding.
+  integer(I4P), intent(in) :: code  !< Codepoint.
+  logical                  :: cased !< True if so.
+  integer                  :: r     !< Counter.
+
+  cased = simple_case_fold(code) /= code
+  do r = 1, size(CASE_FOLD_RUNS, dim=2)
+    if (cased) return
+    cased = code >= CASE_FOLD_RUNS(1, r) + CASE_FOLD_RUNS(4, r) .and. code <= CASE_FOLD_RUNS(2, r) + CASE_FOLD_RUNS(4, r)
+    if (cased) cased = mod(code - CASE_FOLD_RUNS(1, r) - CASE_FOLD_RUNS(4, r), CASE_FOLD_RUNS(3, r)) == 0
+  enddo
+  do r = 1, size(CASE_FOLD_SIMPLE, dim=2)
+    if (cased) return
+    cased = code >= CASE_FOLD_SIMPLE(1, r) + CASE_FOLD_SIMPLE(4, r) .and. &
+            code <= CASE_FOLD_SIMPLE(2, r) + CASE_FOLD_SIMPLE(4, r)
+  enddo
+  endfunction has_cases
 
   pure subroutine parse_class(p, node)
   !< Parse a class `[...]`: `^` negates it, a `]` first is a literal (in ECMAScript it closes an empty class), a `-` first
@@ -3021,7 +3142,13 @@ contains
   select case (p%kind(node))
   case (N_EMPTY)
   case (N_LIT)
-    if (p%nocase .and. ((p%val1(node) >= 65 .and. p%val1(node) <= 90) .or. (p%val1(node) >= 97 .and. p%val1(node) <= 122))) &
+    if (p%ecma .and. p%nocase) then
+      if (has_cases(int(p%val1(node), I4P))) then
+        call emit(p, OP_CHARU, int(simple_case_fold(int(p%val1(node), I4P))))
+      else
+        call emit(p, OP_CHAR, p%val1(node))
+      endif
+    elseif (p%nocase .and. ((p%val1(node) >= 65 .and. p%val1(node) <= 90) .or. (p%val1(node) >= 97 .and. p%val1(node) <= 122))) &
       then
       call emit(p, OP_CHARI, int(fold(int(p%val1(node), I4P))))
     else

@@ -313,8 +313,9 @@ downloads the files it needs, checks each one against its pinned SHA-256 and wri
 | `PUNCT_SYMBOL_RANGES` | General_Category P (Pc, Pd, Ps, Pe, Pi, Pf, Po) or S (Sm, Sc, Sk, So): 9473 codepoints | `extracted/DerivedGeneralCategory.txt` | [punctuation](#punctuation-and-symbols) |
 | `CASE_FOLD_RUNS` | full case folding, status C (one character to one): 1481 foldings in 196 runs of equal offset | `CaseFolding.txt` | [case folding](#case-folding) |
 | `CASE_FOLD_FULL` | full case folding, status F (one character to 2 or 3): 104 foldings | `CaseFolding.txt` | [case folding](#case-folding) |
+| `CASE_FOLD_SIMPLE` | simple case folding, status S (the one character for some of those with an F folding): 31 foldings | `CaseFolding.txt` | [the flag `i` of the regular expressions](./regex#dialects), with `CASE_FOLD_RUNS` |
 
-The case folding leaves out the statuses S (the simple folding of the characters that have an F one) and T (the
-Turkic dotted and dotless i). `--check` fails if the committed module is not what the pinned files give or if a table
+`casefold` leaves out the statuses S (the simple folding of the characters that have an F one) and T (the Turkic dotted
+and dotless i). `--check` fails if the committed module is not what the pinned files give or if a table
 does not hold as many entries as the file declares, and `--check-driver` looks every codepoint 0..10FFFF up in each
 table, and folds it, and compares the result with a separate reading of the files.

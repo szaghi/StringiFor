@@ -3,10 +3,10 @@
 !< Looks every codepoint 0..10FFFF up in each table with `in_ranges` and prints the ranges found, one per line:
 !< "TABLE FIRST LAST" (decimal). The generator compares them with its own per-codepoint reading of the UCD files, so
 !< both the tables and the lookup are checked on the whole codespace. Then prints the full case folding of every codepoint
-!< that `case_fold` changes: "CASE_FOLD CODEPOINT TO..." (decimal).
+!< that `case_fold` changes: "CASE_FOLD CODEPOINT TO..." (decimal), and the simple one: "SIMPLE_CASE_FOLD CODEPOINT TO".
 program check_tables
 use penf, only : I4P
-use stringifor_unicode_tables, only : case_fold, in_ranges, PUNCT_SYMBOL_RANGES, WHITE_SPACE_RANGES, WIDE_RANGES, ZERO_WIDTH_RANGES
+use stringifor_unicode_tables, only : case_fold, in_ranges, PUNCT_SYMBOL_RANGES, simple_case_fold, WHITE_SPACE_RANGES, WIDE_RANGES, ZERO_WIDTH_RANGES
 implicit none
 
 call scan_table('WIDE_RANGES', WIDE_RANGES)
@@ -44,6 +44,8 @@ contains
 
   do codepoint = 0, int(z'10FFFF', I4P)
     call case_fold(codepoint, folded, n)
+    if (simple_case_fold(codepoint) /= codepoint) write(*, '(a,2(1x,i0))') 'SIMPLE_CASE_FOLD', codepoint, &
+                                                                           simple_case_fold(codepoint)
     if (n > 1 .or. folded(1) /= codepoint) write(*, '(a,*(1x,i0))') 'CASE_FOLD', codepoint, folded(1:n)
   enddo
   endsubroutine scan_folding

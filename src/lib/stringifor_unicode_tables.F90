@@ -4,7 +4,8 @@
 !< (EastAsianWidth.txt, extracted/DerivedGeneralCategory.txt, PropList.txt, CaseFolding.txt,
 !< PropertyValueAliases.txt). Each property
 !< table is a sorted list of disjoint, non-adjacent ranges of codepoints, one column [first, last] per range;
-!< `in_ranges` searches one. The case folding (statuses C and F) is two tables, looked up by `case_fold`.
+!< `in_ranges` searches one. The case folding is three tables, looked up by `case_fold` (full, statuses C and F)
+!< and `simple_case_fold` (statuses C and S).
 module stringifor_unicode_tables
 !< Unicode property tables of StringiFor, generated: do not edit.
 use penf, only : I4P
@@ -18,12 +19,14 @@ public :: WHITE_SPACE_RANGES
 public :: PUNCT_SYMBOL_RANGES
 public :: CASE_FOLD_RUNS
 public :: CASE_FOLD_FULL
+public :: CASE_FOLD_SIMPLE
 public :: GC_RADIX
 public :: GENERAL_CATEGORY_RUNS
 public :: GENERAL_CATEGORY_NAMES
 public :: GENERAL_CATEGORY_MASKS
 public :: case_fold
 public :: in_ranges
+public :: simple_case_fold
 
 character(len=*), parameter :: UCD_VERSION = '17.0.0' !< Version of the Unicode Character Database.
 ! East_Asian_Width W or F: two display columns.
@@ -207,6 +210,10 @@ integer(I4P), parameter :: CASE_FOLD_FULL(1:4, 1:104) = reshape([ &
   953, 0, 64256, 102, 102, 0, 64257, 102, 105, 0, 64258, 102, 108, 0, 64259, 102, 102, 105, 64260, 102, 102, &
   108, 64261, 115, 116, 0, 64262, 115, 116, 0, 64275, 1396, 1398, 0, 64276, 1396, 1381, 0, 64277, 1396, 1387, &
   0, 64278, 1406, 1398, 0, 64279, 1396, 1389, 0], [4, 104])
+! Case folding S, the simple folding of some codepoints of CASE_FOLD_FULL: runs as CASE_FOLD_RUNS.
+integer(I4P), parameter :: CASE_FOLD_SIMPLE(1:4, 1:9) = reshape([ &
+  7838, 7838, 1, -7615, 8072, 8079, 1, -8, 8088, 8095, 1, -8, 8104, 8111, 1, -8, 8124, 8140, 16, -9, 8147, &
+  8147, 1, -7235, 8163, 8163, 1, -7219, 8188, 8188, 1, -9, 64261, 64261, 1, 1], [4, 9])
 integer(I4P), parameter :: GC_RADIX = 32 !< A run of categories is its first codepoint * GC_RADIX + k.
 ! General_Category: first codepoint * GC_RADIX + category of each run; a run ends where the next starts.
 integer(I4P), parameter :: GENERAL_CATEGORY_RUNS_1(1:2713) = [ &
@@ -618,19 +625,40 @@ contains
          return
       endif
    enddo
+   folded(1) = fold_in_runs(codepoint, CASE_FOLD_RUNS)
+   endsubroutine case_fold
+
+   pure function simple_case_fold(codepoint) result(folded)
+   !< Return the simple case folding of a codepoint (CaseFolding.txt, statuses C and S), itself if it has none.
+   integer(I4P), intent(in) :: codepoint !< Codepoint.
+   integer(I4P)             :: folded    !< Its folding.
+
+   folded = fold_in_runs(codepoint, CASE_FOLD_RUNS)
+   if (folded == codepoint) folded = fold_in_runs(codepoint, CASE_FOLD_SIMPLE)
+   endfunction simple_case_fold
+
+   pure function fold_in_runs(codepoint, runs) result(folded)
+   !< Return the folding of a codepoint in a table of runs, the codepoint itself if it is in none.
+   integer(I4P), intent(in) :: codepoint !< Codepoint.
+   integer(I4P), intent(in) :: runs(:,:) !< Runs [first, last, stride, delta].
+   integer(I4P)             :: folded    !< Its folding.
+   integer                  :: low       !< First candidate.
+   integer                  :: high      !< Last candidate.
+   integer                  :: middle    !< Candidate tested.
+
+   folded = codepoint
    low = 1
-   high = size(CASE_FOLD_RUNS, dim=2)
+   high = size(runs, dim=2)
    do while (low <= high)
       middle = (low + high) / 2
-      if (codepoint < CASE_FOLD_RUNS(1, middle)) then
+      if (codepoint < runs(1, middle)) then
          high = middle - 1
-      elseif (codepoint > CASE_FOLD_RUNS(2, middle)) then
+      elseif (codepoint > runs(2, middle)) then
          low = middle + 1
       else
-         if (mod(codepoint - CASE_FOLD_RUNS(1, middle), CASE_FOLD_RUNS(3, middle)) == 0) &
-            folded(1) = codepoint + CASE_FOLD_RUNS(4, middle)
+         if (mod(codepoint - runs(1, middle), runs(3, middle)) == 0) folded = codepoint + runs(4, middle)
          return
       endif
    enddo
-   endsubroutine case_fold
+   endfunction fold_in_runs
 endmodule stringifor_unicode_tables

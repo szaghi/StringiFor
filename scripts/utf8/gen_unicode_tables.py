@@ -23,7 +23,7 @@ Tables (sorted, disjoint, non-adjacent ranges of codepoints):
   PUNCT_SYMBOL_RANGES General_Category P or S (Pc, Pd, Ps, Pe, Pi, Pf, Po, Sm, Sc, Sk, So; DerivedGeneralCategory.txt):
                       punctuation and symbols, the Unicode punctuation of CommonMark
 
-Full case folding (CaseFolding.txt, statuses C and F; S and T are left out), looked up by `case_fold`:
+Case folding (CaseFolding.txt), full (statuses C and F) by `case_fold` and simple (C and S) by `simple_case_fold`:
   CASE_FOLD_RUNS      the simple foldings (status C, one codepoint to one), as runs [first, last, stride, delta]:
                       the codepoints first, first+stride, ..., last fold to themselves plus delta
   CASE_FOLD_FULL      the foldings to 2 or 3 codepoints (status F), one column [codepoint, to1, to2, to3] each, 0 for
@@ -73,8 +73,8 @@ TABLES = (
     "WHITE_SPACE_RANGES",
     "PUNCT_SYMBOL_RANGES",
 )
-FOLD_TABLES = ("CASE_FOLD_RUNS", "CASE_FOLD_FULL")
-FOLD_STATUSES = ("C", "F")  # full case folding; S (simple) and T (Turkic) are not used
+FOLD_TABLES = ("CASE_FOLD_RUNS", "CASE_FOLD_FULL", "CASE_FOLD_SIMPLE")
+FOLD_STATUSES = ("C", "F", "S")  # C and F: full case folding, C and S: simple one; T (Turkic) is not used
 MAX_FOLD_GROWTH = 3  # bytes of a folding over bytes of its codepoint, at most: casefold allocates 3 times the input
 
 
@@ -174,9 +174,11 @@ def tables(texts: dict[str, str]) -> dict[str, list[tuple[int, int]]]:
     }
 
 
-def foldings(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, list[int]]]]:
-    """Parse CaseFolding.txt: the C mappings (codepoint, target) and the F ones (codepoint, targets), sorted."""
-    simple, full = [], []
+def foldings(
+    text: str,
+) -> tuple[list[tuple[int, int]], list[tuple[int, list[int]]], list[tuple[int, int]]]:
+    """Parse CaseFolding.txt: the mappings C (codepoint, target), F (codepoint, targets) and S (as C), sorted."""
+    simple, full, only_simple = [], [], []
     for line in text.splitlines():
         data = line.split("#", 1)[0].strip()
         if not data:
@@ -187,7 +189,9 @@ def foldings(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, list[int
             simple.append((int(code, 16), targets[0]))
         elif status == "F":
             full.append((int(code, 16), targets))
-    return sorted(simple), sorted(full)
+        elif status == "S":
+            only_simple.append((int(code, 16), targets[0]))
+    return sorted(simple), sorted(full), sorted(only_simple)
 
 
 def fold_runs(simple: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
@@ -212,13 +216,14 @@ def fold_runs(simple: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
 
 
 def fold_tables(text: str) -> dict[str, list[tuple[int, ...]]]:
-    """Build CASE_FOLD_RUNS and CASE_FOLD_FULL from the text of CaseFolding.txt."""
-    simple, full = foldings(text)
+    """Build CASE_FOLD_RUNS, CASE_FOLD_FULL and CASE_FOLD_SIMPLE from the text of CaseFolding.txt."""
+    simple, full, only_simple = foldings(text)
     return {
         "CASE_FOLD_RUNS": fold_runs(simple),
         "CASE_FOLD_FULL": [
             (code, *targets, *([0] * (3 - len(targets)))) for code, targets in full
         ],
+        "CASE_FOLD_SIMPLE": fold_runs(only_simple),
     }
 
 
@@ -331,6 +336,7 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         "PUNCT_SYMBOL_RANGES": "General_Category P (Pc, Pd, Ps, Pe, Pi, Pf, Po) or S (Sm, Sc, Sk, So).",
         "CASE_FOLD_RUNS": "Case folding C, one codepoint to one: runs [first, last, stride, delta], first..last by stride.",
         "CASE_FOLD_FULL": "Case folding F, one codepoint to 2 or 3: [codepoint, to1, to2, to3], 0 for no codepoint.",
+        "CASE_FOLD_SIMPLE": "Case folding S, the simple folding of some codepoints of CASE_FOLD_FULL: runs as CASE_FOLD_RUNS.",
     }
     parts = [
         "!< Unicode property tables of StringiFor, generated: do not edit.",
@@ -339,7 +345,8 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         "!< (EastAsianWidth.txt, extracted/DerivedGeneralCategory.txt, PropList.txt, CaseFolding.txt,",
         "!< PropertyValueAliases.txt). Each property",
         "!< table is a sorted list of disjoint, non-adjacent ranges of codepoints, one column [first, last] per range;",
-        "!< `in_ranges` searches one. The case folding (statuses C and F) is two tables, looked up by `case_fold`.",
+        "!< `in_ranges` searches one. The case folding is three tables, looked up by `case_fold` (full, statuses C and F)",
+        "!< and `simple_case_fold` (statuses C and S).",
         "module stringifor_unicode_tables",
         "!< Unicode property tables of StringiFor, generated: do not edit.",
         "use penf, only : I4P",
@@ -350,12 +357,14 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         *(f"public :: {name}" for name in TABLES),
         "public :: CASE_FOLD_RUNS",
         "public :: CASE_FOLD_FULL",
+        "public :: CASE_FOLD_SIMPLE",
         "public :: GC_RADIX",
         "public :: GENERAL_CATEGORY_RUNS",
         "public :: GENERAL_CATEGORY_NAMES",
         "public :: GENERAL_CATEGORY_MASKS",
         "public :: case_fold",
         "public :: in_ranges",
+        "public :: simple_case_fold",
         "",
         f"character(len=*), parameter :: UCD_VERSION = '{version}' !< Version of the Unicode Character Database.",
         *(
@@ -433,21 +442,42 @@ def module_text(version: str, built: dict[str, list[tuple[int, ...]]]) -> str:
         "         return",
         "      endif",
         "   enddo",
+        "   folded(1) = fold_in_runs(codepoint, CASE_FOLD_RUNS)",
+        "   endsubroutine case_fold",
+        "",
+        "   pure function simple_case_fold(codepoint) result(folded)",
+        "   !< Return the simple case folding of a codepoint (CaseFolding.txt, statuses C and S), itself if it has none.",
+        "   integer(I4P), intent(in) :: codepoint !< Codepoint.",
+        "   integer(I4P)             :: folded    !< Its folding.",
+        "",
+        "   folded = fold_in_runs(codepoint, CASE_FOLD_RUNS)",
+        "   if (folded == codepoint) folded = fold_in_runs(codepoint, CASE_FOLD_SIMPLE)",
+        "   endfunction simple_case_fold",
+        "",
+        "   pure function fold_in_runs(codepoint, runs) result(folded)",
+        "   !< Return the folding of a codepoint in a table of runs, the codepoint itself if it is in none.",
+        "   integer(I4P), intent(in) :: codepoint !< Codepoint.",
+        "   integer(I4P), intent(in) :: runs(:,:) !< Runs [first, last, stride, delta].",
+        "   integer(I4P)             :: folded    !< Its folding.",
+        "   integer                  :: low       !< First candidate.",
+        "   integer                  :: high      !< Last candidate.",
+        "   integer                  :: middle    !< Candidate tested.",
+        "",
+        "   folded = codepoint",
         "   low = 1",
-        "   high = size(CASE_FOLD_RUNS, dim=2)",
+        "   high = size(runs, dim=2)",
         "   do while (low <= high)",
         "      middle = (low + high) / 2",
-        "      if (codepoint < CASE_FOLD_RUNS(1, middle)) then",
+        "      if (codepoint < runs(1, middle)) then",
         "         high = middle - 1",
-        "      elseif (codepoint > CASE_FOLD_RUNS(2, middle)) then",
+        "      elseif (codepoint > runs(2, middle)) then",
         "         low = middle + 1",
         "      else",
-        "         if (mod(codepoint - CASE_FOLD_RUNS(1, middle), CASE_FOLD_RUNS(3, middle)) == 0) &",
-        "            folded(1) = codepoint + CASE_FOLD_RUNS(4, middle)",
+        "         if (mod(codepoint - runs(1, middle), runs(3, middle)) == 0) folded = codepoint + runs(4, middle)",
         "         return",
         "      endif",
         "   enddo",
-        "   endsubroutine case_fold",
+        "   endfunction fold_in_runs",
         "endmodule stringifor_unicode_tables",
     ]
     return "\n".join(parts) + "\n"
@@ -524,13 +554,18 @@ def counts_check(
         for first, last, stride, _ in built["CASE_FOLD_RUNS"]
     )
     in_full = len(built["CASE_FOLD_FULL"])
+    in_simple = sum(
+        (last - first) // stride + 1
+        for first, last, stride, _ in built["CASE_FOLD_SIMPLE"]
+    )
     print(
         f"gen_unicode_tables: CASE_FOLD_RUNS {in_runs} C foldings in {len(built['CASE_FOLD_RUNS'])} runs, "
-        f"CASE_FOLD_FULL {in_full} F foldings; CaseFolding.txt has {lines['C']} C and {lines['F']} F lines"
+        f"CASE_FOLD_FULL {in_full} F foldings, CASE_FOLD_SIMPLE {in_simple} S foldings; CaseFolding.txt has "
+        f"{lines['C']} C, {lines['F']} F and {lines['S']} S lines"
     )
-    if (in_runs, in_full) != (lines["C"], lines["F"]):
+    if (in_runs, in_full, in_simple) != (lines["C"], lines["F"], lines["S"]):
         failures.append(
-            f"the folding tables hold {in_runs} C and {in_full} F, the file {lines['C']} and {lines['F']}"
+            f"the folding tables hold {in_runs} C, {in_full} F and {in_simple} S, the file {lines}"
         )
     growth = max(
         sum(utf8_len(code) for code in targets if code) / utf8_len(row[0])
@@ -552,9 +587,9 @@ def counts_check(
     return failures
 
 
-def naive_folding(text: str) -> dict[int, tuple[int, ...]]:
-    """The full case folding (C and F) of every codepoint that has one, by a separate reading (for --check-driver)."""
-    pattern = re.compile(r"^([0-9A-F]{4,6}); ([CF]); ([0-9A-F ]+);")
+def naive_folding(text: str, statuses: str = "CF") -> dict[int, tuple[int, ...]]:
+    """The case folding of every codepoint that has one, full by default, by a separate reading of the file."""
+    pattern = re.compile(rf"^([0-9A-F]{{4,6}}); ([{statuses}]); ([0-9A-F ]+);")
     found: dict[int, tuple[int, ...]] = {}
     for line in text.splitlines():
         match = pattern.match(line)
@@ -631,18 +666,42 @@ def check_properties(driver: Path, texts: dict[str, str]) -> int:
         f"gen_unicode_tables: {len(expected)} property expressions over the 1112064 scalar values, "
         f"{len(wrong_names)} wrong ones, {failures} differ"
     )
-    return 1 if failures else 0
+    return 1 if failures + check_nocase(driver, texts) else 0
+
+
+def check_nocase(driver: Path, texts: dict[str, str]) -> int:
+    """Check what the flag i matches, for every codepoint with other cases: return the number of wrong answers.
+
+    The driver gets "@CODE" and answers the codepoints that the character and the set that holds it alone match, in the
+    text of all the codepoints with other cases. That the others fold to themselves is checked by --check-driver.
+    """
+    folding = {c: to[0] for c, to in naive_folding(texts["CaseFolding.txt"], "CS").items()}
+    classes: dict[int, list[int]] = {}
+    for code in folding.keys() | set(folding.values()):
+        classes.setdefault(folding.get(code, code), []).append(code)
+    codes = [code for members in classes.values() for code in members]
+    output = subprocess.run(
+        [driver], input="".join(f"@{code:X}|\n" for code in codes), capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    failures = 0
+    for code, line in zip(codes, output, strict=True):
+        members = sorted(classes[folding.get(code, code)])
+        if list(map(int, line.split())) != members + members:
+            failures += 1
+            print(f"  U+{code:04X} with i: {line}, not twice {members}  MISMATCH")
+    print(f"gen_unicode_tables: {len(codes)} codepoints with other cases, flag i: {failures} differ")
+    return failures
 
 
 def check_driver(driver: Path, texts: dict[str, str]) -> int:
     """Compare the ranges and the foldings the Fortran lookup finds over 0..10FFFF with the naive reading."""
     output = subprocess.run([driver], capture_output=True, text=True, check=True).stdout
     found: dict[str, set[int]] = {name: set() for name in TABLES}
-    folded: dict[int, tuple[int, ...]] = {}
+    folded: dict[str, dict[int, tuple[int, ...]]] = {"CASE_FOLD": {}, "SIMPLE_CASE_FOLD": {}}
     for line in output.splitlines():
         name, *values = line.split()
-        if name == "CASE_FOLD":
-            folded[int(values[0])] = tuple(int(code) for code in values[1:])
+        if name in folded:
+            folded[name][int(values[0])] = tuple(int(code) for code in values[1:])
             continue
         first, last = values
         found[name].update(range(int(first), int(last) + 1))
@@ -654,21 +713,22 @@ def check_driver(driver: Path, texts: dict[str, str]) -> int:
         print(
             f"{name:20s} {len(expected):7d} codepoints: {len(extra)} extra, {len(missing)} missing  {status}"
         )
-    expected_fold = naive_folding(texts["CaseFolding.txt"])
-    wrong = sorted(
-        code
-        for code in expected_fold.keys() | folded.keys()
-        if expected_fold.get(code) != folded.get(code)
-    )
-    status = "ok" if not wrong else "MISMATCH"
-    failures += status != "ok"
-    print(
-        f"{'CASE_FOLD':20s} {len(expected_fold):7d} codepoints fold: {len(wrong)} differ  {status}"
-    )
-    for code in wrong[:20]:
-        print(
-            f"  U+{code:04X}: UCD {expected_fold.get(code)}, lookup {folded.get(code)}"
+    for name, statuses in (("CASE_FOLD", "CF"), ("SIMPLE_CASE_FOLD", "CS")):
+        expected_fold = naive_folding(texts["CaseFolding.txt"], statuses)
+        wrong = sorted(
+            code
+            for code in expected_fold.keys() | folded[name].keys()
+            if expected_fold.get(code) != folded[name].get(code)
         )
+        status = "ok" if not wrong else "MISMATCH"
+        failures += status != "ok"
+        print(
+            f"{name:20s} {len(expected_fold):7d} codepoints fold: {len(wrong)} differ  {status}"
+        )
+        for code in wrong[:20]:
+            print(
+                f"  U+{code:04X}: UCD {expected_fold.get(code)}, lookup {folded[name].get(code)}"
+            )
     return 1 if failures else 0
 
 
