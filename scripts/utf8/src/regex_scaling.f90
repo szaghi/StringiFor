@@ -8,11 +8,13 @@
 !< Last, `test`, which does not track the groups, must be faster than `search` (step 1.2).
 program regex_scaling
 use, intrinsic :: iso_fortran_env, only : int64, output_unit, real64
-use stringifor, only : from_codepoints, regex, regex_match, string
+use stringifor, only : from_codepoints, RE_ECMASCRIPT, regex, regex_match, string
 implicit none
 character(len=1),  parameter :: BS = achar(92) !< Backslash (nvfortran reads backslash escapes in literals).
 character(len=12), parameter :: PATTERNS(5) = [character(len=12) :: '(a*)*b', '(a|aa)*c', '(a+a+)+b', '(a|a)*b', &
                                                 '('//BS//'w+'//BS//'s?)*!x'] !< Exponential for a backtracking engine.
+character(len=14), parameter :: ECMA_PATTERNS(6) = [character(len=14) :: '(a*)*b', '(?:(a)|b)*c', '(a|)*b', '(a?)*?b', &
+                                                     '(?:a|())*b', '(((a*)*)*)*b'] !< For the ECMAScript dialect.
 integer,           parameter :: SIZES(3) = [1000, 10000, 100000]
 real(real64)                 :: per_byte(3) !< Time per byte (ns) for each size.
 real(real64)                 :: seconds     !< Time of one search.
@@ -21,6 +23,7 @@ integer                      :: s           !< Size counter.
 integer                      :: status      !< Exit status.
 real(real64)                 :: few         !< Time per byte (ns) of a class of 6 ranges.
 real(real64)                 :: yes_no      !< Time per byte (ns) of a search by test, which does not track the groups.
+real(real64)                 :: searched    !< Time per byte (ns) of the same search by search.
 real(real64)                 :: many        !< Time per byte (ns) of a class of 600 ranges.
 
 status = 0
@@ -36,6 +39,17 @@ do k = 1, size(PATTERNS)
     status = 1
   endif
 enddo
+do k = 1, size(ECMA_PATTERNS)
+  do s = 1, size(SIZES)
+    seconds = best_time(trim(ECMA_PATTERNS(k)), SIZES(s), dialect=RE_ECMASCRIPT)
+    per_byte(s) = seconds / SIZES(s) * 1.e9_real64
+    write(output_unit, '(a,",",i0,",",f10.3)') trim(ECMA_PATTERNS(k))//' ecma', SIZES(s), per_byte(s)
+  enddo
+  if (maxval(per_byte) > 4 * minval(per_byte) .or. seconds > 2._real64) then
+    write(output_unit, '(a)') 'regex_scaling: '//trim(ECMA_PATTERNS(k))//' is not linear in the subject'
+    status = 1
+  endif
+enddo
 few = best_time(ranges_class(6), SIZES(3)) / SIZES(3) * 1.e9_real64
 many = best_time(ranges_class(600), SIZES(3)) / SIZES(3) * 1.e9_real64
 write(output_unit, '(a,",",i0,",",f10.3)') 'class of 6 ranges', SIZES(3), few
@@ -45,8 +59,9 @@ if (many > 2 * few) then
   status = 1
 endif
 yes_no = best_time(trim(PATTERNS(5)), SIZES(3), by_test=.true.) / SIZES(3) * 1.e9_real64
+searched = best_time(trim(PATTERNS(5)), SIZES(3)) / SIZES(3) * 1.e9_real64
 write(output_unit, '(a,",",i0,",",f10.3)') trim(PATTERNS(5))//' by test', SIZES(3), yes_no
-if (yes_no >= per_byte(3)) then ! per_byte holds the last pattern, this one
+if (yes_no >= searched) then
   write(output_unit, '(a)') 'regex_scaling: test is not faster than search'
   status = 1
 endif
@@ -68,11 +83,12 @@ contains
   pattern = pattern//']+b'
   endfunction ranges_class
 
-  function best_time(pattern, n, by_test) result(best)
+  function best_time(pattern, n, by_test, dialect) result(best)
   !< Best of 3 times of searching the pattern in n bytes 'a...a!', which it does not match (s).
   character(len=*), intent(in) :: pattern !< Pattern.
   integer,          intent(in) :: n       !< Bytes.
   logical,          intent(in), optional :: by_test !< Search with test instead of search.
+  integer,          intent(in), optional :: dialect !< Dialect.
   real(real64)                 :: best    !< Time (s).
   type(regex)                  :: re      !< The regex.
   type(regex_match)            :: found   !< The match.
@@ -82,7 +98,7 @@ contains
   integer(int64)               :: rate    !< Clock rate.
   integer                      :: r       !< Repetition.
 
-  call re%compile(pattern)
+  call re%compile(pattern, dialect=dialect)
   subject = repeat('a', n - 1)//'!'
   call system_clock(count_rate=rate)
   best = huge(1._real64)

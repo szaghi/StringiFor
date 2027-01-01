@@ -56,6 +56,9 @@ integer, parameter :: OP_MARK = 10  !< Save the position into the register arg1 
 integer, parameter :: OP_CHECK = 11 !< Continue at arg2 if the iteration was empty (register arg1 = position), else at arg3.
 integer, parameter :: OP_MATCH = 12 !< A match.
 integer, parameter :: OP_ANYLT = 13 !< Match any unit but the line terminators of ECMAScript.
+integer, parameter :: OP_RESET = 14 !< Clear the slots arg1 to arg2: the groups of a new iteration (ECMAScript).
+integer, parameter :: OP_ENTER = 15 !< Start an iteration that may be empty: no progress so far (ECMAScript).
+integer, parameter :: OP_LEAVE = 16 !< End that iteration: refuse it if it made no progress (ECMAScript).
 
 ! assertions
 integer, parameter :: AS_BOT = 1    !< \A, and ^ without m: start of the subject.
@@ -89,6 +92,7 @@ type :: regex
   logical                   :: compiled = .false. !< True once compiled.
   integer                   :: ngroups = 0        !< Number of capturing groups.
   integer                   :: nregs = 0          !< Number of loop registers.
+  integer                   :: nstack = 0         !< Size of the stack [[add_thread]] needs.
   integer,      allocatable :: op(:)              !< Instructions.
   integer,      allocatable :: arg1(:)            !< First argument of the instructions.
   integer,      allocatable :: arg2(:)            !< Second argument of the instructions.
@@ -279,6 +283,31 @@ contains
   !< print '(L1)', all(test_passed)
   !<```
   !=> T <<<
+  !<
+  !<```fortran
+  !< type(regex)       :: re
+  !< type(regex_match) :: m
+  !< integer           :: category
+  !< integer           :: iostat
+  !< logical           :: test_passed(6)
+  !< call re%compile('(?:(a)|b)*')
+  !< m = re%search('ab')
+  !< test_passed(1) = all(m%span(1)==[1, 1])
+  !< call re%compile('(?:(a)|b)*', dialect=RE_ECMASCRIPT)
+  !< m = re%search('ab')
+  !< test_passed(2) = all(m%span(0)==[1, 2]).and.all(m%span(1)==[0, -1]) ! cleared by the second iteration
+  !< call re%compile('(?<word>'//char(92)//'u{61}+)', dialect=RE_ECMASCRIPT)
+  !< m = re%search('baa')
+  !< test_passed(3) = m%group('word')=='aa'
+  !< call re%compile('a{', dialect=RE_ECMASCRIPT, iostat=iostat, category=category)
+  !< test_passed(4) = iostat==2.and.category==RE_SYNTAX
+  !< call re%compile('(?i)A', dialect=RE_ECMASCRIPT)
+  !< test_passed(5) = re%test('a')
+  !< call re%compile('[]', dialect=RE_ECMASCRIPT)
+  !< test_passed(6) = .not.re%test('a')
+  !< print '(L1)', all(test_passed)
+  !<```
+  !=> T <<<
   class(regex),     intent(in out)           :: self    !< The regex.
   character(len=*), intent(in)               :: pattern !< The pattern.
   character(len=*), intent(in),     optional :: flags   !< Flags: letters i, m, s.
@@ -325,6 +354,11 @@ contains
   if (p%error /= 0) return
   self%ngroups = p%ngroups
   self%nregs = p%nregs
+  self%nstack = 3 * p%npc + 3
+  if (any(p%op(1:p%npc) == OP_ENTER)) self%nstack = 2 * self%nstack ! an instruction can be visited twice
+  do i = 1, p%npc ! a reset saves all its slots, at each visit
+    if (p%op(i) == OP_RESET) self%nstack = self%nstack + 2 * (p%arg2(i) - p%arg1(i) + 1)
+  enddo
   self%op = p%op(1:p%npc)
   self%arg1 = p%arg1(1:p%npc)
   self%arg2 = p%arg2(1:p%npc)
@@ -997,12 +1031,13 @@ contains
   integer                                :: m        !< Size of the program.
   integer                                :: nslots   !< Capture slots and loop registers of a thread.
   integer                                :: skipped  !< Capture slots left out of the threads.
-  integer,      allocatable              :: cpc(:)   !< Instructions of the current threads.
-  integer,      allocatable              :: npc(:)   !< Instructions of the next threads.
-  integer,      allocatable              :: ccap(:,:) !< Slots of the current threads.
-  integer,      allocatable              :: ncap(:,:) !< Slots of the next threads.
+  integer,      allocatable              :: list_pc(:,:) !< Instructions of the threads of the two lists.
+  integer,      allocatable              :: list_cap(:,:,:) !< Slots of the threads of the two lists.
+  integer                                :: cur      !< List of the current threads, 1 or 2.
+  integer                                :: nxt      !< List of the next threads, the other one.
   integer,      allocatable              :: caps(:)  !< Slots of the thread being added.
   integer,      allocatable              :: mark(:)  !< Generation in which each instruction was added.
+  integer,      allocatable              :: weak(:)  !< The same, for the visits without progress.
   integer,      allocatable              :: stack(:,:) !< Stack of the thread addition: (instruction or -slot, value).
   integer                                :: cn       !< Number of current threads.
   integer                                :: nn       !< Number of next threads.
@@ -1023,22 +1058,30 @@ contains
   m = size(self%op)
   skipped = merge(0, 2 * (self%ngroups + 1), captures)
   nslots = 2 * (self%ngroups + 1) + self%nregs - skipped
-  allocate(cpc(m), npc(m), ccap(nslots, m), ncap(nslots, m), caps(nslots), mark(m), stack(2, 3 * m + 3))
+  nslots = max(1, nslots) ! a slot not used, so that the first element of a list exists
+  allocate(list_pc(m, 2), list_cap(nslots, m, 2), caps(nslots), mark(m), weak(m), stack(2, self%nstack))
   mark = 0
+  weak = 0
   cgen = 1
   ngen = 1
   cn = 0
+  cur = 1
+  nxt = 2
   i = first
   do
     if (.not.matched .and. (.not.anchored .or. i == first)) then
       caps = 0
-      call add_thread(self, subject, nslots, skipped, stack, mark, caps, cpc, ccap, cn, cgen, 1, i)
+      call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(1, cur), list_cap(1, 1, cur), &
+                      cn, cgen, 1, i)
     endif
     len_unit = 1
     code = -1
     if (i <= n) then
-      call utf8_decode(subject, i, code, len_unit)
-      if (code < 0) code = BYTE_BASE - code
+      code = ichar(subject(i:i), I4P)
+      if (code > 127) then
+        call utf8_decode(subject, i, code, len_unit)
+        if (code < 0) code = BYTE_BASE - code
+      endif
     endif
     if (cn == 0) then ! no thread alive: stop, or try the next start
       if (matched .or. anchored .or. i > n) exit
@@ -1049,7 +1092,7 @@ contains
     ngen = cgen + 1
     nn = 0
     do t = 1, cn
-      pc = cpc(t)
+      pc = list_pc(t, cur)
       ok = .false.
       select case (self%op(pc))
       case (OP_MATCH)
@@ -1058,9 +1101,9 @@ contains
           matched = .true.
           return
         endif
-        if (advance .and. i == first .and. ccap(1, t) == first) cycle ! an empty match where the search starts
+        if (advance .and. i == first .and. list_cap(1, t, cur) == first) cycle ! an empty match where the search starts
         matched = .true.
-        best = ccap(:, t)
+        best = list_cap(:, t, cur)
         exit ! the threads after this one have a lower priority
       case (OP_CHAR)
         ok = i <= n .and. code == self%arg1(pc)
@@ -1077,30 +1120,43 @@ contains
         if (ok) ok = in_class(self, self%arg1(pc), code)
       endselect
       if (ok) then
-        caps = ccap(:, t)
-        call add_thread(self, subject, nslots, skipped, stack, mark, caps, npc, ncap, nn, ngen, pc + 1, i + len_unit)
+        if (nslots == 1) then
+          caps(1) = list_cap(1, t, cur)
+        else
+          caps = list_cap(:, t, cur)
+        endif
+        call add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc(1, nxt), &
+                        list_cap(1, 1, nxt), nn, ngen, pc + 1, i + len_unit)
       endif
     enddo
     if (i > n) exit
-    cpc(1:nn) = npc(1:nn)
-    ccap(:, 1:nn) = ncap(:, 1:nn)
+    cur = nxt
+    nxt = 3 - cur
     cn = nn
     cgen = ngen
     i = i + len_unit
   enddo
   endsubroutine run_vm
 
-  pure subroutine add_thread(self, subject, nslots, skipped, stack, mark, caps, list_pc, list_cap, count, gen, pc0, pos)
+  pure subroutine add_thread(self, subject, nslots, skipped, stack, mark, weak, caps, list_pc, list_cap, count, gen, pc0, pos)
   !< Add to a list the threads reached from the instruction pc0 at the position pos, in priority order.
   !<
   !< The epsilon closure is followed with an explicit stack, so a long program never overflows the call stack. A
   !< negative entry restores a slot when the branch that set it is done.
+  !<
+  !< In ECMAScript an iteration that matches empty is refused (beyond the minimum count), so what a thread can do depends
+  !< on whether it made progress, consuming a unit, since the innermost iteration it is in started. That bit, the second
+  !< value of an instruction on the stack, is all there is to know: an inner iteration that made progress is progress of
+  !< the outer ones too, and one that did not can only end by consuming a unit. Two threads at the same instruction with
+  !< the same bit have the same future, so an instruction is visited at most twice, once for each value of the bit; one
+  !< that consumes a unit gives progress whatever the bit was, so it is added once.
   type(regex),      intent(in)    :: self       !< The regex.
   character(len=*), intent(in)    :: subject    !< The subject.
   integer,          intent(in)    :: nslots     !< Slots of a thread.
   integer,          intent(in)    :: skipped    !< Capture slots left out of the threads: 0, or all of them.
   integer,          intent(inout) :: stack(2, *) !< Stack: (instruction or -slot, value).
   integer,          intent(inout) :: mark(*)    !< Generation in which each instruction was added.
+  integer,          intent(inout) :: weak(*)    !< Generation in which each instruction was added without progress.
   integer,          intent(inout) :: caps(nslots) !< Slots of the thread being added, restored on exit.
   integer,          intent(inout) :: list_pc(*) !< Instructions of the list.
   integer,          intent(inout) :: list_cap(nslots, *) !< Slots of the list.
@@ -1111,47 +1167,86 @@ contains
   integer                         :: sp         !< Stack pointer.
   integer                         :: q          !< Instruction.
   integer                         :: slot       !< Slot.
+  integer                         :: progress   !< 1 if the thread consumed a unit in the innermost iteration, else 0.
 
   sp = 1
-  stack(:, 1) = [pc0, 0]
+  stack(1, 1) = pc0
+  stack(2, 1) = 1
   do while (sp > 0)
     q = stack(1, sp)
+    progress = stack(2, sp)
+    sp = sp - 1
     if (q < 0) then ! restore a slot
-      caps(-q) = stack(2, sp)
-      sp = sp - 1
+      caps(-q) = progress
       cycle
     endif
-    sp = sp - 1
-    if (mark(q) == gen) cycle
-    mark(q) = gen
-    select case (self%op(q))
-    case (OP_JMP)
-      sp = sp + 1 ; stack(:, sp) = [self%arg1(q), 0]
-    case (OP_SPLIT)
-      sp = sp + 1 ; stack(:, sp) = [self%arg2(q), 0]
-      sp = sp + 1 ; stack(:, sp) = [self%arg1(q), 0]
-    case (OP_SAVE, OP_MARK)
-      slot = self%arg1(q) + 1 - skipped
-      if (slot > 0) then
-        sp = sp + 1 ; stack(:, sp) = [-slot, caps(slot)]
-        caps(slot) = pos
-      endif
-      sp = sp + 1 ; stack(:, sp) = [q + 1, 0]
-    case (OP_CHECK)
-      if (caps(self%arg1(q) + 1 - skipped) == pos) then
-        sp = sp + 1 ; stack(:, sp) = [self%arg2(q), 0]
+    do ! follow the instructions from q, leaving the other branches on the stack
+      if (progress == 1) then
+        if (mark(q) == gen) exit
+        mark(q) = gen
       else
-        sp = sp + 1 ; stack(:, sp) = [self%arg3(q), 0]
+        if (weak(q) == gen) exit
+        weak(q) = gen
       endif
-    case (OP_ASSERT)
-      if (assertion(self%arg1(q), subject, pos)) then
-        sp = sp + 1 ; stack(:, sp) = [q + 1, 0]
-      endif
-    case default ! an instruction that consumes a unit, or a match
-      count = count + 1
-      list_pc(count) = q
-      list_cap(:, count) = caps
-    endselect
+      select case (self%op(q))
+      case (OP_JMP)
+        q = self%arg1(q)
+      case (OP_SPLIT)
+        sp = sp + 1
+        stack(1, sp) = self%arg2(q)
+        stack(2, sp) = progress
+        q = self%arg1(q)
+      case (OP_SAVE, OP_MARK)
+        slot = self%arg1(q) + 1 - skipped
+        if (slot > 0) then
+          sp = sp + 1
+          stack(1, sp) = -slot
+          stack(2, sp) = caps(slot)
+          caps(slot) = pos
+        endif
+        q = q + 1
+      case (OP_CHECK)
+        if (caps(self%arg1(q) + 1 - skipped) == pos) then
+          q = self%arg2(q)
+        else
+          q = self%arg3(q)
+        endif
+      case (OP_ASSERT)
+        if (.not.assertion(self%arg1(q), subject, pos)) exit
+        q = q + 1
+      case (OP_RESET)
+        if (skipped == 0) then
+          do slot = self%arg1(q) + 1, self%arg2(q) + 1
+            if (caps(slot) == 0) cycle
+            sp = sp + 1
+            stack(1, sp) = -slot
+            stack(2, sp) = caps(slot)
+            caps(slot) = 0
+          enddo
+        endif
+        q = q + 1
+      case (OP_ENTER)
+        progress = 0
+        q = q + 1
+      case (OP_LEAVE)
+        if (progress == 0) exit
+        q = q + 1
+      case default ! an instruction that consumes a unit, or a match
+        if (progress == 1) then
+          if (weak(q) == gen) exit
+        else
+          if (mark(q) == gen) exit
+        endif
+        count = count + 1
+        list_pc(count) = q
+        if (nslots == 1) then ! of a search without captures: no loop
+          list_cap(1, count) = caps(1)
+        else
+          list_cap(:, count) = caps
+        endif
+        exit
+      endselect
+    enddo
   enddo
   endsubroutine add_thread
 
@@ -2861,6 +2956,10 @@ contains
       p%arg1(jumps(k)) = p%npc + 1
     enddo
   case (N_REPEAT)
+    if (p%ecma) then
+      call compile_ecma_repeat(p, node)
+      return
+    endif
     c = p%child(node)
     do k = 1, p%val1(node)
       call compile_node(p, c)
@@ -2910,6 +3009,67 @@ contains
     endif
   endselect
   endsubroutine compile_node
+
+  pure recursive subroutine compile_ecma_repeat(p, node)
+  !< Compile a repetition of the ECMAScript dialect: the groups of the body are cleared at each iteration, and an iteration
+  !< beyond the minimum that matches empty is refused (see [[add_thread]]).
+  type(parser), intent(inout) :: p        !< Parser.
+  integer,      intent(in)    :: node     !< The node.
+  integer                     :: c        !< Child.
+  integer                     :: k        !< Counter.
+  integer                     :: first    !< First group of the body.
+  integer                     :: last     !< Last group of the body.
+  integer                     :: nopt     !< Copies of the body after the minimum ones.
+  integer, allocatable        :: exits(:) !< Splits to patch to the end.
+  logical                     :: empty    !< The body can match empty.
+  logical                     :: loop     !< There is no maximum.
+
+  c = p%child(node)
+  empty = nullable(p, c)
+  first = MAX_GROUPS + 1
+  last = 0
+  call group_range(p, c, first, last)
+  do k = 1, p%val1(node)
+    if (k > 1 .and. last >= first) call emit(p, OP_RESET, 2 * first, 2 * last + 1)
+    call compile_node(p, c)
+  enddo
+  loop = p%val2(node) < 0
+  nopt = 1
+  if (.not.loop) nopt = p%val2(node) - p%val1(node)
+  allocate(exits(nopt))
+  do k = 1, nopt
+    call emit(p, OP_SPLIT)
+    exits(k) = p%npc
+    if (empty) call emit(p, OP_ENTER)
+    if (last >= first) call emit(p, OP_RESET, 2 * first, 2 * last + 1)
+    call compile_node(p, c)
+    if (empty) call emit(p, OP_LEAVE)
+  enddo
+  if (loop) call emit(p, OP_JMP, exits(1))
+  if (p%error /= 0) return
+  do k = 1, nopt
+    call set_split(p, exits(k), exits(k) + 1, p%npc + 1, p%val3(node) == 1)
+  enddo
+  endsubroutine compile_ecma_repeat
+
+  pure recursive subroutine group_range(p, node, first, last)
+  !< Extend the range first..last to the capturing groups in a node: they are numbered in the order of the pattern.
+  type(parser), intent(in)    :: p     !< Parser.
+  integer,      intent(in)    :: node  !< The node.
+  integer,      intent(inout) :: first !< First group.
+  integer,      intent(inout) :: last  !< Last group.
+  integer                     :: c     !< Child.
+
+  if (p%kind(node) == N_GROUP .and. p%val1(node) > 0) then
+    first = min(first, p%val1(node))
+    last = max(last, p%val1(node))
+  endif
+  c = p%child(node)
+  do while (c /= 0)
+    call group_range(p, c, first, last)
+    c = p%sibling(c)
+  enddo
+  endsubroutine group_range
 
   pure subroutine set_split(p, pc, body, out, greedy)
   !< Set the targets of a split: the body first if greedy, the exit first if lazy.

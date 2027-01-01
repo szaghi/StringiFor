@@ -2069,8 +2069,7 @@ ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
 ]
 ECMA_FLAGS = [b"m", b"s"]
 ECMA_MALFORMED = [b"(", b")", b"[", b"\\", b"{", b"}", b"]", b"*", b"a{2,1}", b"\\q"]
-ECMA_REPEAT_GROUPS = False  # the groups in repetitions differ from Python's (step 2.4)
-ECMA_CALLS = 8000  # random calls
+ECMA_CALLS = 20000  # random calls
 ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
 ECMA_SCHEMA_AGREE = 62  # of the 69 cases of the JSON Schema test suite
 ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
@@ -2085,6 +2084,28 @@ ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"^b", b"m", "a\u2029b".encode()),
     (b"a$", b"m", "a\u2028b".encode()),
     (b"\\B", b"", b""),
+    *(
+        (pattern, b"", subject)
+        for pattern in (
+            b"(a*)*",
+            b"(?:(a)|b)*",
+            b"(a|)*",
+            b"(|a)*",
+            b"(a?)*?$",
+            b"(?:a|())*",
+            b"(?:(a)|b){2}",
+            b"(?:(a)|b){2,3}",
+            b"(a*){2,}",
+            b"(a*){0,3}b",
+            b"((a*)*b?)*",
+            b"(?:(a*)|(b))*$",
+            b"(?:(x)|(a*?)){1,}b",
+            b"((|a)+)*b",
+            b"(z)((a+)?(b+)?(c))*",
+            b"(?:|a)+?b",
+        )
+        for subject in (b"", b"a", b"aa", b"ab", b"ba", b"aab", b"abab", b"zaacbbbcac")
+    ),
     *((b"^\\s$", b"", chr(code).encode()) for code in range(0x3001) if chr(code).isspace()),
     (b"^\\s$", b"", "\ufeff".encode()),
     (b"^\\s$", b"", "\u180e".encode()),
@@ -2095,13 +2116,16 @@ def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
     """A random pattern of the ECMAScript dialect (and, at times, a malformed one)."""
     items = []
     for _ in range(rng.randint(1, 4)):
-        group = rng.random() < 0.25 and depth < 3
+        group = rng.random() < 0.3 and depth < 3
         if group:
             opener = rng.choice([b"(", b"(?:", b"(?<g%d>" % rng.randrange(1000)])
-            item = opener + ecma_pattern(rng, depth + 1) + b")"
+            item = opener + ecma_pattern(rng, depth + 1)
+            if rng.random() < 0.2:
+                item += b"|"  # an empty alternative
+            item += b")"
         else:
             item = rng.choice(ECMA_ATOMS)
-        if rng.random() < 0.35 and (ECMA_REPEAT_GROUPS or not group):
+        if rng.random() < (0.6 if group else 0.35):
             item += rng.choice(ECMA_QUANTIFIERS)
             if rng.random() < 0.3:
                 item += b"?"
@@ -2117,7 +2141,10 @@ def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
 def may_reject(suite: str, pattern: Arg) -> bool:
     """Whether StringiFor may reject a pattern the reference accepts."""
     if suite == "regex-ecma":
-        return any(construct in pattern for construct in ECMA_ONLY_NODE)
+        names = re.findall(rb"\(\?<([^>=!]+)>", pattern)  # ES2025: a name again in another alternative
+        return len(names) != len(set(names)) or any(
+            construct in pattern for construct in ECMA_ONLY_NODE
+        )
     return suite == "regex"
 
 

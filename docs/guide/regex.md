@@ -82,9 +82,12 @@ The differences from the Python dialect, whose syntax is the one of [Syntax](#sy
 | `{,n}` | at most n times | error: write `{0,n}` |
 | `[]`, `[^]` | a set starting with `]` | nothing, any character |
 | `[\d-z]` | the digits, `-` and `z` | error |
+| the groups in a repetition | keep the text of the last iteration that set them | cleared at each iteration |
+| an empty iteration | ends the repetition | is refused (see [Matches and empty matches](#matches-and-empty-matches)) |
 
 Two things are not as in ECMAScript: the flags can start the pattern, `(?i)`, because JSON Schema has no other place for
-them; and what needs backtracking is an error, as in the Python dialect (see [Syntax](#syntax)).
+them; and what needs backtracking is an error, as in the Python dialect (see [Syntax](#syntax)). The same name for two
+groups, which ECMAScript 2025 allows in different alternatives, is an error too.
 
 Its grammar, in EBNF:
 
@@ -198,6 +201,11 @@ matches empty at 1, `x` at 2, empty at 3 and empty at 4, and `re%sub('-', 'axb')
 A repetition whose body can match empty stops after an empty iteration and keeps the groups of that iteration, as
 Python does: `(a|)*` on `aa` leaves group 1 empty at byte 3.
 
+In the ECMAScript dialect such a repetition refuses the empty iteration instead, unless it is needed to reach the minimum
+count, and every iteration starts with the groups of its body cleared. So `(a|)*` on `aa` leaves group 1 on the second
+`a`, and `(?:(a)|b)*` on `ab` leaves it without a match, because the last iteration took `b`; in the Python dialect it
+keeps the `a`.
+
 ## Differences from Python
 
 On the supported syntax the results are those of Python's `re` with `re.ASCII`, on the subject decoded with
@@ -212,8 +220,8 @@ On the supported syntax the results are those of Python's `re` with `re.ASCII`, 
 ## Performance
 
 The time is linear in the subject: `scripts/utf8/src/regex_scaling.f90` searches patterns that are exponential for a
-backtracking engine, as `(a*)*b` and `(a|aa)*c`, in up to 10⁵ bytes they do not match, and the time per byte stays
-constant (40 to 110 ns per byte on a desktop CPU). A backtracking engine does not finish them.
+backtracking engine, as `(a*)*b` and `(a|aa)*c`, in both dialects, in up to 10⁵ bytes they do not match, and the time per byte stays
+constant (35 to 110 ns per byte on a desktop CPU). A backtracking engine does not finish them.
 
 The ranges of a set are sorted, merged and searched by bisection, so a set of 600 ranges costs at most twice as much per
-byte as a set of 6 (the same program checks it). `test` takes about two thirds of the time of `search` on a pattern with a group.
+byte as a set of 6 (the same program checks it). `test` takes about three quarters of the time of `search` on a pattern with a group.

@@ -1,10 +1,10 @@
 program volatile_doctest
 use stringifor_regex
- type(regex_match) :: m
- logical           :: test_passed(2)
- m = re_search('key = 42', '(\w+)\s*=\s*(\d+)')
- test_passed(1) = m%group(1)=='key'.and.m%group(2)=='42'
- m = re_search('KEY=1', 'key=(\d)', flags='i')
- test_passed(2) = m%group(1)=='1'
- print '(L1)', all(test_passed)
+ type(regex)               :: re
+ type(regex_match)         :: m
+ type(string), allocatable :: g(:)
+ call re%compile('(\w+)@(\w+)\.(\w+)')
+ m = re%search('mail: ann@example.org')
+ g = m%groups()
+ print '(L1)', size(g)==3.and.g(1)=='ann'.and.g(3)=='org'
 endprogram volatile_doctest
