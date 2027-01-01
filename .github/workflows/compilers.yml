@@ -37,9 +37,14 @@ jobs:
         fobis fetch
 
     - name: Install the compiler
+      # with micromamba: the runner images have no conda from Ubuntu 26 on;
       # the runtime library of flang is in the directory of another target triple, where flang does not look
       run: |
-        "$CONDA/bin/conda" create -y -q -p "$RUNNER_TEMP/fc" --override-channels -c conda-forge ${{ matrix.packages }}
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/micromamba" \
+          https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-linux-64
+        chmod +x "$RUNNER_TEMP/micromamba"
+        "$RUNNER_TEMP/micromamba" create -y -q -r "$RUNNER_TEMP/mamba" -p "$RUNNER_TEMP/fc" --override-channels \
+          -c conda-forge ${{ matrix.packages }}
         lib=$RUNNER_TEMP/fc/lib
         rt=$(find "$lib/clang" -name 'libflang_rt.runtime.so' -printf '%h' 2> /dev/null || true)
         echo "$RUNNER_TEMP/fc/bin" >> "$GITHUB_PATH"
