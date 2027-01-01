@@ -1965,7 +1965,102 @@ ECMA_ATOMS = [
     b"[^\\s]",
     b"[\\S_]",
     b"\\u2028",
+    b"\\xe9",
+    b"\\xff",
+    b"\\u{e9}",
+    b"\\u{1F600}",
+    b"\\u{00000061}",
+    b"\\uD83D\\uDE00",
+    b"\\ud83d",
+    b"\\uDCFF",
+    b"\\cJ",
+    b"\\cj",
+    b"\\0",
+    b"\\/",
+    b"/",
+    b"[\\-a]",
+    b"[a\\-z]",
+    b"[\\b]",
+    b"[\\0-\\x1f]",
+    b"[\\cJ]",
+    b"[\\uD83D\\uDE00-\\u{1F610}]",
+    b"[\\u{61}-\\u{63}]",
+    b"[\\uDC80-\\uDCFF]",
+    b"[]",
+    b"[^]",
+    b"[--a]",
+    b"[a-c-e]",
+    b"[\\d-]",
+    b"[-\\d]",
+    b"[(|)]",
+    b"[.]",
+    b"[[]",
+    b"[a^]",
 ]
+# what the flag u rejects, and a few well-formed neighbours
+ECMA_STRICT = [
+    *(b"\\" + bytes([c]) for c in range(33, 127)),
+    *(b"[\\" + bytes([c]) + b"]" for c in range(33, 127)),
+    b"{",
+    b"}",
+    b"]",
+    b"a{",
+    b"a{,2}",
+    b"a{}",
+    b"{2}",
+    b"a{2",
+    b"a{2,",
+    b"a{2}{3}",
+    b"a**",
+    b"a*??",
+    b"a{2}??",
+    b"^*",
+    b"\\b+",
+    b"(?P<a>b)",
+    b"(?<a>b)",
+    b"(?<$a_1>b)",
+    b"(?<1a>b)",
+    b"(?<>b)",
+    b"(?<a",
+    b"(?<a>b)(?<a>c)",
+    b"(?<a-b>c)",
+    b"(?)",
+    b"(?",
+    b"(?a)",
+    b"(?#a)",
+    b"(?>a)",
+    b"[a-\\d]",
+    b"[\\d-a]",
+    b"[\\w-\\d]",
+    b"[b-a]",
+    b"[",
+    b"[^",
+    b"[a",
+    b"\\u{110000}",
+    b"\\u{10FFFF}",
+    b"\\u{}",
+    b"\\u{6",
+    b"\\u{g}",
+    b"\\u12",
+    b"\\u",
+    b"\\x4",
+    b"\\x",
+    b"\\00",
+    b"\\01",
+    b"\\c",
+    b"\\c1",
+    b"\\c_",
+    b"[\\c]",
+    b"\\ud83d\\u{de00}",
+    b"\\u{d83d}\\u{de00}",
+    b"\\ud83d\\ud83d\\ude00",
+    b"\\uDE00\\uD83D",
+    b"\\k<a>",
+    b"(?<a>b)\\k<a>",
+    b"(a)\\1",
+    b"\\1",
+]
+ECMA_ONLY_NODE = (b"\\1", b"\\k")  # backreferences: not supported
 ECMA_QUANTIFIERS = [b"*", b"+", b"?", b"{2}", b"{1,}", b"{0,1}", b"{1,3}", b"{0}"]
 ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
     b"\n",
@@ -1973,11 +2068,11 @@ ECMA_SUBJECT_UNITS = REGEX_SUBJECT_UNITS + [
     *(chr(code).encode() for code in (0x2028, 0x2029, 0x85, 0xA0, 0xFEFF, 0x3000)),
 ]
 ECMA_FLAGS = [b"m", b"s"]
-ECMA_MALFORMED = [b"(", b")", b"[", b"*", b"a{2,1}", b"\\q"]
+ECMA_MALFORMED = [b"(", b")", b"[", b"\\", b"{", b"}", b"]", b"*", b"a{2,1}", b"\\q"]
 ECMA_REPEAT_GROUPS = False  # the groups in repetitions differ from Python's (step 2.4)
 ECMA_CALLS = 8000  # random calls
 ECMA_MAX_SUBJECT = 24  # bytes of a corpus string: Node.js backtracks
-ECMA_SCHEMA_AGREE = 58  # of the 69 cases of the JSON Schema test suite
+ECMA_SCHEMA_AGREE = 62  # of the 69 cases of the JSON Schema test suite
 ECMA_FIXED: list[tuple[bytes, bytes, bytes]] = [
     (b"a|ab", b"", b"ab"),
     (b"(a+)(b*)", b"", b"aaab"),
@@ -2002,7 +2097,8 @@ def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
     for _ in range(rng.randint(1, 4)):
         group = rng.random() < 0.25 and depth < 3
         if group:
-            item = rng.choice([b"(", b"(?:"]) + ecma_pattern(rng, depth + 1) + b")"
+            opener = rng.choice([b"(", b"(?:", b"(?<g%d>" % rng.randrange(1000)])
+            item = opener + ecma_pattern(rng, depth + 1) + b")"
         else:
             item = rng.choice(ECMA_ATOMS)
         if rng.random() < 0.35 and (ECMA_REPEAT_GROUPS or not group):
@@ -2016,6 +2112,13 @@ def ecma_pattern(rng: random.Random, depth: int = 0) -> bytes:
     if depth == 0 and rng.random() < 0.05:
         pattern = rng.choice(ECMA_MALFORMED) + pattern
     return pattern
+
+
+def may_reject(suite: str, pattern: Arg) -> bool:
+    """Whether StringiFor may reject a pattern the reference accepts."""
+    if suite == "regex-ecma":
+        return any(construct in pattern for construct in ECMA_ONLY_NODE)
+    return suite == "regex"
 
 
 def ecma_schema_cases() -> list[tuple[bytes, bytes, bool]]:
@@ -2041,6 +2144,10 @@ def ecma_extra() -> list[tuple[str, tuple[Arg, ...]]]:
     calls: list[tuple[str, tuple[Arg, ...]]] = []
     for pattern, flags, subject in ECMA_FIXED:
         calls.extend((how, (pattern, flags, subject, 1)) for how in hows)
+    for pattern in ECMA_STRICT:
+        for flags in (b"", b"i") if b"i" in ECMA_FLAGS else (b"",):
+            for subject in (b"b", b"-", b"{", "\U0001f600".encode(), b"\x0b\x00"):
+                calls.append(("ecma_search", (pattern, flags, subject, 1)))
     for _ in range(ECMA_CALLS):
         subject = b"".join(
             rng.choice(ECMA_SUBJECT_UNITS) for _ in range(rng.randint(0, 10))
@@ -2832,7 +2939,7 @@ def run(args: argparse.Namespace) -> int:
         reason = known_issue(args.compiler, name, call) if got != expected else None
         if name == "ecma_schema":
             schema["agree" if got == expected else "differ"] += 1
-        elif args.suite.startswith("regex") and got == "E" and expected != "E":
+        elif got == "E" and expected != "E" and may_reject(args.suite, call[0]):
             # a pattern StringiFor rejects and the reference accepts: allowed, counted
             stricter[name] += 1
             rejected.append(call[0])

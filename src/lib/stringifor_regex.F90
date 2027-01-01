@@ -1330,7 +1330,7 @@ contains
       close = i + 2 + close
       if (verify(repl(i+3:close-1), '0123456789') == 0 .and. close > i + 3) then
         g = to_int(repl(i+3:close-1))
-      elseif (is_identifier(repl(i+3:close-1))) then
+      elseif (is_identifier(repl(i+3:close-1), dollar=.true.)) then
         g = self%group_index(repl(i+3:close-1))
         if (g == 0) then
           error = i
@@ -1821,7 +1821,8 @@ contains
     p%multiline = .true.
   case ('s')
     p%dotall = .true.
-  case ('a') ! ASCII classes and case: always the case
+  case ('a') ! ASCII classes and case: always the case in the Python dialect
+    if (p%ecma) call fail(p, pos, 'unknown flag '//letter)
   case default
     call fail(p, pos, 'unknown flag '//letter)
   endselect
@@ -1837,6 +1838,7 @@ contains
   j = 3
   do while (j <= len(p%pattern))
     if (index('imsa', p%pattern(j:j)) == 0) exit
+    if (p%ecma .and. p%pattern(j:j) == 'a') exit
     j = j + 1
   enddo
   if (j == 3 .or. j > len(p%pattern)) return ! not a flag group: parsed (and rejected if need be) as a group
@@ -1990,7 +1992,7 @@ contains
   endsubroutine parse_repeat
 
   pure subroutine quantifier(p, pos, is_quantifier, lo, hi, after)
-  !< Read the quantifier at pos, if any. A `{` that does not start `{m}`, `{m,}`, `{,n}`, `{m,n}` or `{,}` is a literal.
+  !< Read the quantifier at pos, if any. A `{` that does not start `{m}`, `{m,}`, `{,n}`, `{m,n}` or `{,}` is not one.
   type(parser), intent(in)  :: p             !< Parser.
   integer,      intent(in)  :: pos           !< Position.
   logical,      intent(out) :: is_quantifier !< True if a quantifier is there.
@@ -2018,6 +2020,7 @@ contains
   case ('{')
     j = pos + 1
     call read_count(p%pattern, j, lo, has_lo)
+    if (p%ecma .and. .not.has_lo) return ! '{,n}' is not a quantifier
     if (j > len(p%pattern)) return
     if (p%pattern(j:j) == ',') then
       j = j + 1
@@ -2065,6 +2068,7 @@ contains
   integer                     :: open  !< Position of the group opening.
   integer                     :: group !< Number of a capturing group, 0 if not capturing.
   integer                     :: inner !< Content of a group.
+  integer                     :: name  !< Start of a group name.
   integer                     :: close !< End of a group name.
   integer(I4P)                :: code  !< Code of a unit.
   integer                     :: n     !< Length of a unit.
@@ -2086,23 +2090,28 @@ contains
           if (p%pattern(p%ip+1:p%ip+1) == ':') then
             group = 0
             p%ip = p%ip + 2
-          elseif (p%pattern(p%ip+1:min(p%ip+2, len(p%pattern))) == 'P<') then
-            close = index(p%pattern(p%ip+3:), '>')
+          elseif (is_named_group(p)) then
+            name = p%ip + merge(2, 3, p%ecma) ! after '?<' or '?P<'
+            close = index(p%pattern(name:), '>')
             if (close == 0) then
-              call fail(p, p%ip + 3, 'missing >, unterminated name')
+              call fail(p, name, 'missing >, unterminated name')
               return
             endif
-            close = p%ip + 2 + close
-            if (.not.is_identifier(p%pattern(p%ip+3:close-1))) then
-              call fail(p, p%ip + 3, 'bad character in group name')
+            close = name - 1 + close
+            if (.not.is_identifier(p%pattern(name:close-1), dollar=p%ecma)) then
+              call fail(p, name, 'bad character in group name')
               return
             endif
-            call new_group(p, p%pattern(p%ip+3:close-1), p%ip + 3, group)
+            call new_group(p, p%pattern(name:close-1), name, group)
             p%ip = close + 1
           endif
         endif
         if (group < 0 .and. p%error == 0) then
-          call fail(p, p%ip, 'unsupported group: only (?:...), (?P<name>...) and leading flags (?ims)')
+          if (p%ecma) then
+            call fail(p, p%ip, 'unsupported group: only (?:...), (?<name>...) and leading flags (?ims)')
+          else
+            call fail(p, p%ip, 'unsupported group: only (?:...), (?P<name>...) and leading flags (?ims)')
+          endif
           return
         endif
       endif
@@ -2137,12 +2146,32 @@ contains
   case (BACKSLASH)
     call parse_escape(p, node)
   case default
+    if (p%ecma .and. index('{}]', c) > 0) then
+      call fail(p, p%ip, 'lone '//c//', write '//BACKSLASH//c)
+      return
+    endif
     call utf8_decode(p%pattern, p%ip, code, n)
     if (code < 0) code = BYTE_BASE - code
     call new_node(p, node, N_LIT, int(code))
     p%ip = p%ip + n
   endselect
   endsubroutine parse_atom
+
+  pure function is_named_group(p) result(named)
+  !< Return true if the group whose `?` is at p%ip is a named one: `(?P<` in Python, `(?<` but not a lookbehind in
+  !< ECMAScript.
+  type(parser), intent(in) :: p     !< Parser.
+  logical                  :: named !< True if a named group.
+  integer                  :: n     !< Length of the pattern.
+
+  n = len(p%pattern)
+  if (p%ecma) then
+    named = p%pattern(p%ip+1:min(p%ip+1, n)) == '<'
+    if (named .and. p%ip + 2 <= n) named = p%pattern(p%ip+2:p%ip+2) /= '=' .and. p%pattern(p%ip+2:p%ip+2) /= '!'
+  else
+    named = p%pattern(p%ip+1:min(p%ip+2, n)) == 'P<'
+  endif
+  endfunction is_named_group
 
   pure subroutine new_group(p, name, pos, group)
   !< Number a new capturing group.
@@ -2186,9 +2215,10 @@ contains
   call move_alloc(from=grown, to=p%names)
   endsubroutine grow_names
 
-  pure function is_identifier(name) result(ok)
+  pure function is_identifier(name, dollar) result(ok)
   !< Return true if the name is an ASCII identifier: a letter or underscore, then letters, digits, underscores.
   character(len=*), intent(in) :: name !< Name.
+  logical,          intent(in) :: dollar !< The dollar is a letter, as in ECMAScript.
   logical                      :: ok   !< True if an identifier.
   integer                      :: j    !< Counter.
 
@@ -2198,6 +2228,8 @@ contains
     case ('a':'z', 'A':'Z', '_')
     case ('0':'9')
       if (j == 1) ok = .false.
+    case ('$')
+      if (.not.dollar) ok = .false.
     case default
       ok = .false.
     endselect
@@ -2217,6 +2249,10 @@ contains
   start = p%ip
   if (p%ip == len(p%pattern)) then
     call fail(p, start, 'bad escape (end of pattern)')
+    return
+  endif
+  if (p%ecma .and. index('AzZ', p%pattern(p%ip+1:p%ip+1)) > 0) then
+    call fail(p, start, 'bad escape '//BACKSLASH//p%pattern(p%ip+1:p%ip+1))
     return
   endif
   select case (p%pattern(p%ip+1:p%ip+1))
@@ -2240,7 +2276,11 @@ contains
     call new_node(p, node, N_CLASS, set)
     p%ip = p%ip + 2
   case default
-    call escape_code(p, code)
+    if (p%ecma) then
+      call ecma_escape_code(p, in_set=.false., code=code)
+    else
+      call escape_code(p, code)
+    endif
     if (p%error /= 0) return
     call new_node(p, node, N_LIT, int(code))
   endselect
@@ -2310,6 +2350,86 @@ contains
   endif
   p%ip = p%ip + 2 + digits
   endsubroutine escape_code
+
+  pure subroutine ecma_escape_code(p, in_set, code)
+  !< Parse the escape of a single unit of the ECMAScript dialect at p%ip (the backslash) and move after it.
+  !<
+  !< A surrogate is accepted, as in ECMAScript: U+DC80..U+DCFF is the ill-formed byte 80..FF, the others match nothing. A
+  !< high and a low surrogate, each written with four digits, are one character.
+  type(parser), intent(inout) :: p      !< Parser.
+  logical,      intent(in)    :: in_set !< Inside a class.
+  integer(I4P), intent(out)   :: code   !< Code of the unit.
+  integer                     :: start  !< Position of the backslash.
+  character(len=1)            :: c      !< Character after the backslash.
+  integer                     :: close  !< Position of the closing brace.
+  integer(I4P)                :: low    !< A low surrogate.
+  logical                     :: ok     !< The escape is well formed.
+
+  start = p%ip
+  code = 0
+  if (p%ip == len(p%pattern)) then
+    call fail(p, start, 'bad escape (end of pattern)')
+    return
+  endif
+  c = p%pattern(start+1:start+1)
+  ok = .true.
+  p%ip = start + 2
+  select case (c)
+  case ('t')
+    code = 9
+  case ('n')
+    code = 10
+  case ('v')
+    code = 11
+  case ('f')
+    code = 12
+  case ('r')
+    code = 13
+  case ('^', '$', BACKSLASH, '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/')
+    code = ichar(c)
+  case ('-')
+    ok = in_set
+    code = 45
+  case ('0')
+    if (start + 2 <= len(p%pattern)) ok = verify(p%pattern(start+2:start+2), '0123456789') > 0
+  case ('1':'9', 'k')
+    call fail(p, start, 'backreferences are not supported')
+    return
+  case ('c') ! a control character
+    ok = start + 2 <= len(p%pattern)
+    if (ok) ok = verify(p%pattern(start+2:start+2), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ') == 0
+    if (ok) code = mod(ichar(p%pattern(start+2:start+2)), 32)
+    p%ip = start + 3
+  case ('x')
+    code = hex_value(p%pattern, start + 2, 2)
+    ok = code >= 0
+    p%ip = start + 4
+  case ('u')
+    if (p%pattern(start+2:min(start+2, len(p%pattern))) == '{') then
+      close = index(p%pattern(start+3:), '}') + start + 2
+      ok = close > start + 3
+      if (ok) code = hex_value(p%pattern, start + 3, close - start - 3)
+      ok = ok .and. code >= 0 .and. code <= MAX_CODE
+      p%ip = close + 1
+    else
+      code = hex_value(p%pattern, start + 2, 4)
+      ok = code >= 0
+      p%ip = start + 6
+      if (code >= 55296 .and. code <= 56319 .and. p%ip + 5 <= len(p%pattern)) then
+        if (p%pattern(p%ip:p%ip+1) == BACKSLASH//'u') then
+          low = hex_value(p%pattern, p%ip + 2, 4)
+          if (low >= 56320 .and. low <= 57343) then
+            code = 65536 + (code - 55296) * 1024 + (low - 56320)
+            p%ip = p%ip + 6
+          endif
+        endif
+      endif
+    endif
+  case default
+    ok = .false.
+  endselect
+  if (.not.ok) call fail(p, start, 'bad escape '//BACKSLASH//c)
+  endsubroutine ecma_escape_code
 
   pure function hex_value(text, first, digits) result(value)
   !< Return the value of exactly `digits` hexadecimal digits at first, -1 if they are not there.
@@ -2445,7 +2565,7 @@ contains
   endsubroutine close_class
 
   pure subroutine parse_class(p, node)
-  !< Parse a class `[...]`: `^` negates it, a `]` first is a literal, a `-` first or last is a literal, ranges `a-z`,
+  !< Parse a class `[...]`: `^` negates it, a `]` first is a literal (in ECMAScript it closes an empty class), a `-` first or last is a literal, ranges `a-z`,
   !< escapes as outside plus `\b` (backspace), and the class escapes `\d \w \s \D \W \S`.
   type(parser), intent(inout) :: p      !< Parser.
   integer,      intent(out)   :: node   !< The node.
@@ -2474,12 +2594,20 @@ contains
       call fail(p, open, 'unterminated character set')
       return
     endif
-    if (p%pattern(p%ip:p%ip) == ']' .and. .not.first_item) exit
+    if (p%pattern(p%ip:p%ip) == ']' .and. (p%ecma .or. .not.first_item)) exit
     first_item = .false.
     item_start = p%ip
     call class_item(p, lo, is_set)
     if (p%error /= 0) return
-    if (is_set) cycle
+    if (is_set) then
+      if (p%ecma .and. p%ip + 1 <= len(p%pattern)) then
+        if (p%pattern(p%ip:p%ip) == '-' .and. p%pattern(p%ip+1:p%ip+1) /= ']') then
+          call fail(p, item_start, 'bad character range')
+          return
+        endif
+      endif
+      cycle
+    endif
     hi = lo
     if (p%ip + 1 <= len(p%pattern)) then
       if (p%pattern(p%ip:p%ip) == '-' .and. p%pattern(p%ip+1:p%ip+1) /= ']') then
@@ -2533,7 +2661,11 @@ contains
   case ('A', 'B', 'z', 'Z')
     call fail(p, p%ip, 'bad escape '//BACKSLASH//p%pattern(p%ip+1:p%ip+1)//' in a character set')
   case default
-    call escape_code(p, code)
+    if (p%ecma) then
+      call ecma_escape_code(p, in_set=.true., code=code)
+    else
+      call escape_code(p, code)
+    endif
   endselect
   endsubroutine class_item
 

@@ -63,7 +63,7 @@ Limits, beyond which the pattern is a compile error and never a crash: groups ne
 call re%compile('^[a-z]+$', dialect=RE_ECMASCRIPT)
 ```
 
-The differences from the Python dialect:
+The differences from the Python dialect, whose syntax is the one of [Syntax](#syntax):
 
 | | `RE_PYTHON` | `RE_ECMASCRIPT` |
 |---|---|---|
@@ -72,6 +72,36 @@ The differences from the Python dialect:
 | `.` | any character but LF | any character but LF, CR, U+2028 and U+2029 (any with `s`) |
 | `\s` | `[ \t\n\r\f\v]` | the same, U+00A0, U+FEFF, U+2028, U+2029 and the other Unicode spaces (category Zs) |
 | `\B` in an empty subject | does not match | matches |
+| a character by its code | `\uXXXX`, `\UXXXXXXXX` | `\uXXXX`, `\u{X...}`, a surrogate pair `\uD83D\uDE00` |
+| `\xHH` from 80 up | the **byte** HH | the character U+00HH; the byte HH is `\uDCHH` |
+| named group | `(?P<name>...)` | `(?<name>...)`; a name may hold `$` |
+| `\cX`, `\0` | error | the control character of the letter X, NUL |
+| `\a`, `\A`, `\z`, `\Z` | bell, start and end of the subject | error |
+| `\` before a character that is not special | that character, unless a letter or a digit | error, except `\/` and, in a set, `\-` |
+| a `{`, `}` or `]` alone | that character | error: write `\{`, `\}`, `\]` |
+| `{,n}` | at most n times | error: write `{0,n}` |
+| `[]`, `[^]` | a set starting with `]` | nothing, any character |
+| `[\d-z]` | the digits, `-` and `z` | error |
+
+Two things are not as in ECMAScript: the flags can start the pattern, `(?i)`, because JSON Schema has no other place for
+them; and what needs backtracking is an error, as in the Python dialect (see [Syntax](#syntax)).
+
+Its grammar, in EBNF:
+
+```ebnf
+pattern       = [ "(?" flag { flag } ")" ] alternation ;
+alternation   = concatenation { "|" concatenation } ;
+concatenation = { repeat } ;
+repeat        = atom [ quantifier [ "?" ] ] ;
+quantifier    = "*" | "+" | "?" | "{" count [ "," [ count ] ] "}" ;
+atom          = "(" [ "?:" | "?<" name ">" ] alternation ")" | "[" [ "^" ] { item } "]"
+              | "." | "^" | "$" | escape | character ;
+item          = ( character | escape ) [ "-" ( character | escape ) ] | class-escape ;
+escape        = "\" ( "t" | "n" | "v" | "f" | "r" | "0" | "c" letter | "x" 2 * hex | "u" 4 * hex
+              | "u{" hex { hex } "}" | "^" | "$" | "\" | "." | "*" | "+" | "?" | "(" | ")" | "[" | "]" | "{"
+              | "}" | "|" | "/" | "-" (* in a set *) | "b" (* in a set *) ) ;
+flag          = "i" | "m" | "s" ;
+```
 
 The ECMAScript dialect is checked against Node.js on random patterns and subjects (`bash scripts/oracle.sh regex-ecma`).
 Only the meaning of the pattern changes: `finditer`, `findall`, `split` and `sub` go from a match to the next one, and

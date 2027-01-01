@@ -167,6 +167,15 @@ left to the rest of the pattern. See [Regular Expressions](/guide/regex).
 `re_findall` returns the text of every match; the pattern takes a sign, a fraction and an exponent, and `(?:...)`
 groups without capturing, so `findall` returns the whole matches.
 
+## Find characters by their codepoint
+
+<<< @/examples/snippets/regex_emoji.f90
+
+<<< @/examples/output/regex_emoji.ansi{ansi}
+
+In the ECMAScript dialect `\u{...}` is a character by its codepoint, with as many digits as it needs; in the default one
+it is `\u00e9` or `\U0001f600`, with exactly 4 or 8. See [Dialects](/guide/regex#dialects).
+
 ## Rename files that follow a pattern
 
 <<< @/examples/snippets/regex_rename.f90
